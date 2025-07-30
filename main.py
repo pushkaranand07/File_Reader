@@ -1116,6 +1116,7 @@ def extract_vendor_name_from_sheet(content: bytes, sheet_name: str) -> str:
         return sheet_name
 
 def read_all_sheets_with_vendor_names(content: bytes):
+    
     """
     Read all sheets from Excel file and extract vendor names from each sheet
     """
