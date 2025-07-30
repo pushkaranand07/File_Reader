@@ -137,13 +137,13 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
     # Define common patterns for standard column names
     patterns = {
         # Serial/ID columns
-        r's\.?no\.?|sr\.?no\.?|serial|id|#|no\.?': 'serial_number',
+        r's\.?no\.?|sr\.?no\.?|Sr|serial|id|#|no\.?': 'serial_number',
         
         # Name columns
-        r'name|item|product|description|title': 'name',
+        r'name|item|product|description|Description_&_Specification|title': 'name',
         
         # Quantity columns
-        r'qty|quantity|amount|count|number': 'quantity',
+        r'qty|quantity|amount|count|number|Estimated_Total': 'quantity',
         
         # Price/Rate columns
         r'price|rate|cost|unit_price|unit_rate': 'price',
