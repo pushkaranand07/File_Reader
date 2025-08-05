@@ -16,6 +16,9 @@ from openpyxl.drawing.image import Image as OpenpyxlImage
 from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, TwoCellAnchor
 from datetime import datetime, date
 
+# Import clean PDF processing class without UI/DB dependencies
+from pdf_processor import PDFProcessor as CleanPDFProcessor
+
 app = FastAPI()
 
 app.add_middleware(
@@ -1323,7 +1326,11 @@ async def root():
         "endpoints": {
             "upload": "/upload/ - Upload file and process single sheet or all sheets",
             "upload_all_sheets_from_url": "/upload-all-sheets-from-url/ - Upload from URL and process all sheets",
-            "list_sheets": "/list-sheets/ - List available sheets in Excel file"
+            "list_sheets": "/list-sheets/ - List available sheets in Excel file",
+            "pdf_upload": "/pdf/upload/ - Upload and process a PDF file",
+            "pdf_extract_text": "/pdf/extract-text/ - Extract raw text from PDF file",
+            "pdf_extract_tables": "/pdf/extract-tables/ - Extract only table data from PDF file",
+            "pdf_extract_vendor_details": "/pdf/extract-vendor-details/ - Extract only vendor details from PDF file"
         }
     }
 
@@ -1334,14 +1341,60 @@ async def test_url(file_url: str = Form(...)):
     Test if a URL is accessible and contains an Excel file
     """
     try:
-        content, filename = download_file_from_url(file_url)
+        response = requests.head(file_url, timeout=10)
+        if response.status_code == 200:
+            content_type = response.headers.get('content-type', '').lower()
+            if 'excel' in content_type or 'spreadsheet' in content_type or file_url.endswith(('.xlsx', '.xls')):
+                return {"status": "success", "message": "URL is accessible and contains an Excel file"}
+            else:
+                return {"status": "warning", "message": "URL is accessible but may not contain an Excel file"}
+        else:
+            return {"status": "error", "message": f"URL returned status code: {response.status_code}"}
+    except Exception as e:
+        return {"status": "error", "message": f"Error accessing URL: {str(e)}"}
+
+
+# Use the clean PDF processor directly
+PDFProcessor = CleanPDFProcessor
+
+# Initialize PDF processor
+pdf_processor = PDFProcessor()
+
+@app.post("/pdf/upload/")
+async def upload_pdf(
+    vendor_name: str = Form(""),
+    file: UploadFile = File(...)
+):
+    """
+    Upload and process a PDF file to extract vendor details and table data
+    """
+    try:
+        # Validate file type
+        if not file.filename.lower().endswith('.pdf'):
+            raise HTTPException(status_code=400, detail="Only PDF files are supported")
+        
+        # Read file content
+        file_content = await file.read()
+        
+        # Process PDF
+        result = pdf_processor.process_pdf(file_content, vendor_name)
         
         return {
             "status": "success",
-            "message": "URL is valid and file is accessible",
-            "filename": filename,
-            "file_size_bytes": len(content),
-            "file_extension": filename.split('.')[-1].lower() if '.' in filename else "unknown"
+            "filename": file.filename,
+            "vendor_details": result["vendor_details"],
+            "tables_found": result["total_tables"],
+            "tables": result["tables"]
         }
+        
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=500, detail=f"Error processing PDF: {str(e)}")
+
+
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
