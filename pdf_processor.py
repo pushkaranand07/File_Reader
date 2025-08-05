@@ -317,8 +317,8 @@ class PDFProcessor:
                     
                     processed_tables.append({
                         "page": table_info["page"],
-                        "table_index": table_info["table_index"],
-                        "dataframe": df,
+                        # "table_index": table_info["table_index"],
+                        # "dataframe": df,
                         "data": df.to_dict('records')
                     })
             
