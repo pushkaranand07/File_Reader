@@ -16,8 +16,9 @@ from openpyxl.drawing.image import Image as OpenpyxlImage
 from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, TwoCellAnchor
 from datetime import datetime, date
 
-# Import clean PDF processing class without UI/DB dependencies
+# Import clean processing classes without UI/DB dependencies
 from pdf_processor import PDFProcessor as CleanPDFProcessor
+from excel_processor import ExcelProcessor
 
 app = FastAPI()
 
@@ -1354,44 +1355,142 @@ async def test_url(file_url: str = Form(...)):
         return {"status": "error", "message": f"Error accessing URL: {str(e)}"}
 
 
-# Use the clean PDF processor directly
+# Use the clean processors directly
 PDFProcessor = CleanPDFProcessor
 
-# Initialize PDF processor
+# Initialize processors
 pdf_processor = PDFProcessor()
+excel_processor = ExcelProcessor()
 
-@app.post("/pdf/upload/")
-async def upload_pdf(
+@app.post("/uploades/files/")
+async def unified_upload(
     vendor_name: str = Form(""),
-    file: UploadFile = File(...)
+    files: List[UploadFile] = File(...)
 ):
     """
-    Upload and process a PDF file to extract vendor details and table data
+    Unified upload API that handles both PDF and Excel files (single or multiple)
+    Supports mixed file types in a single request
     """
     try:
-        # Validate file type
-        if not file.filename.lower().endswith('.pdf'):
-            raise HTTPException(status_code=400, detail="Only PDF files are supported")
+        results = []
+        pdf_files = []
+        excel_files = []
+        unsupported_files = []
         
-        # Read file content
-        file_content = await file.read()
+        # Categorize files by type
+        for file in files:
+            filename = file.filename.lower()
+            if filename.endswith('.pdf'):
+                pdf_files.append(file)
+            elif filename.endswith(('.xlsx', '.xls')):
+                excel_files.append(file)
+            else:
+                unsupported_files.append(file)
         
-        # Process PDF
-        result = pdf_processor.process_pdf(file_content, vendor_name)
+        # Process PDF files individually
+        for pdf_file in pdf_files:
+            try:
+                file_content = await pdf_file.read()
+                result = pdf_processor.process_pdf(file_content, vendor_name)
+                results.append({
+                    "file_type": "pdf",
+                    "filename": pdf_file.filename,
+                    "status": "success",
+                    "vendor_details": result["vendor_details"],
+                    "tables_found": result["total_tables"],
+                    "tables": result["tables"]
+                })
+            except Exception as e:
+                results.append({
+                    "file_type": "pdf",
+                    "filename": pdf_file.filename,
+                    "status": "error",
+                    "error": str(e)
+                })
+        
+        # Process Excel files
+        if excel_files:
+            try:
+                # Read all Excel file contents
+                excel_files_content = []
+                for excel_file in excel_files:
+                    content = await excel_file.read()
+                    excel_files_content.append({
+                        'filename': excel_file.filename,
+                        'content': content
+                    })
+                
+                if len(excel_files) == 1:
+                    # Single Excel file processing
+                    result = excel_processor.process_single_excel_file(
+                        excel_files_content[0]['content'], 
+                        excel_files_content[0]['filename'], 
+                        vendor_name
+                    )
+                    results.append({
+                        "file_type": "excel",
+                        "filename": excel_files_content[0]['filename'],
+                        "status": result["status"],
+                        "vendor_name": result.get("vendor_name", vendor_name),
+                        "total_records": result.get("total_records", 0),
+                        "data": result.get("data", []),
+                        "columns": result.get("columns", []),
+                        "images": result.get("images", []),
+                        "trade_names": result.get("trade_names", [])
+                    })
+                else:
+                    # Multiple Excel files processing
+                    batch_result = excel_processor.process_multiple_excel_files(excel_files_content, vendor_name)
+                    results.append({
+                        "file_type": "excel_batch",
+                        "status": batch_result["status"],
+                        "vendor_name": batch_result.get("vendor_name", vendor_name),
+                        "total_files": batch_result.get("total_files", 0),
+                        "processed_files": batch_result.get("processed_files", 0),
+                        "total_records": batch_result.get("total_records", 0),
+                        "data": batch_result.get("data", []),
+                        "images": batch_result.get("images", []),
+                        "trade_names": batch_result.get("trade_names", []),
+                        "processing_summary": batch_result.get("processing_summary", [])
+                    })
+                    
+            except Exception as e:
+                for excel_file in excel_files:
+                    results.append({
+                        "file_type": "excel",
+                        "filename": excel_file.filename,
+                        "status": "error",
+                        "error": str(e)
+                    })
+        
+        # Handle unsupported files
+        for unsupported_file in unsupported_files:
+            results.append({
+                "filename": unsupported_file.filename,
+                "status": "error",
+                "error": "Unsupported file type. Only PDF (.pdf) and Excel (.xlsx, .xls) files are supported."
+            })
+        
+        # Summary statistics
+        total_files = len(files)
+        successful_results = [r for r in results if r.get("status") == "success"]
+        failed_results = [r for r in results if r.get("status") == "error"]
         
         return {
-            "status": "success",
-            "filename": file.filename,
-            "vendor_details": result["vendor_details"],
-            "tables_found": result["total_tables"],
-            "tables": result["tables"]
+            "status": "completed",
+            "summary": {
+                "total_files": total_files,
+                "successful_files": len(successful_results),
+                "failed_files": len(failed_results),
+                "pdf_files": len(pdf_files),
+                "excel_files": len(excel_files),
+                "unsupported_files": len(unsupported_files)
+            },
+            "results": results
         }
         
-    except HTTPException:
-        raise
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error processing PDF: {str(e)}")
-
+        raise HTTPException(status_code=500, detail=f"Error processing files: {str(e)}")
 
 
 
