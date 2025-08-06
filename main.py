@@ -147,13 +147,13 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         r'name|item|product|description|Description_&_Specification|title': 'name',
         
         # Quantity columns
-        r'qty|quantity|amount|count|number|Estimated_Total': 'quantity',
+        r'qty|quantity|amount|count|number|Estimated_Total|Estimated_Quantity': 'quantity',
         
         # Price/Rate columns
-        r'price|rate|cost|unit_price|unit_rate': 'price',
+        r'price|rate|cost|unit_price|unit_rate|Rate_Inr_|Rate': 'price',
         
         # Total/Amount columns
-        r'total|amount|sum|value': 'total',
+        r'total|amount|sum|value|Estimated_Total|Actual_Total': 'total',
         
         # Date columns
         r'date|time|created|updated': 'date',
@@ -162,7 +162,7 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         r'email|phone|mobile|contact|address': 'contact',
         
         # Category/Type columns
-        r'category|type|group|class|division': 'category',
+        r'category|type|group|class|division|Sub_-_Trade': 'category',
         
         # Status columns
         r'status|state|condition|stage': 'status',
@@ -171,10 +171,13 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         r'notes|remarks|comments|description|details': 'notes',
         
         # Location columns
-        r'location|place|area|zone|floor|room': 'location',
+        r'location|place|area|zone|floor|room|Floor|Zone': 'location',
         
         # Unit columns
-        r'unit|uom|measurement|size|dimension': 'unit'
+        r'unit|uom|measurement|size|dimension|Unit': 'unit',
+        
+        # Area/Measurement columns
+        r'area|Area|Estimated_Area': 'area'
     }
     
     mapping = {}
@@ -184,17 +187,27 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         col_lower = col.lower().strip()
         mapped = False
         
+        print(f"Processing column: '{col}' (lowercase: '{col_lower}')")
+        
         # Try to match against patterns
         for pattern, standard_name in patterns.items():
-            if re.search(pattern, col_lower):
+            # Check both lowercase and original case
+            lower_match = re.search(pattern, col_lower)
+            original_match = re.search(pattern, col)
+            
+            print(f"  Pattern '{pattern}' -> '{standard_name}': lower_match={lower_match}, original_match={original_match}")
+            
+            if lower_match or original_match:
                 mapping[col] = standard_name
                 mapped = True
+                print(f"  Mapped '{col}' -> '{standard_name}'")
                 break
         
         # If no pattern match, keep original name
         if not mapped:
             unmapped.append(col)
             mapping[col] = col  # Keep original name as standard name
+            print(f"  No mapping found for '{col}', keeping original name")
     
     return mapping, unmapped
 
@@ -731,7 +744,7 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                     # Try to find a match using the mapping system
                     found_match = False
                     for actual_col, standard_col in column_mapping.items():
-                        if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                        if standard_col == requested_col:
                             matched_columns.append(actual_col)
                             found_match = True
                             break
@@ -849,6 +862,11 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
     Process all sheets from Excel content and return structured data for each sheet
     """
     try:
+        print(f"=== Starting process_all_sheets_content ===")
+        print(f"Filename: {filename}")
+        print(f"Columns to include: {columns_to_include}")
+        print(f"Content length: {len(content)} bytes")
+        
         # Validate file extension
         if not filename.lower().endswith(('.xlsx', '.xls')):
             raise HTTPException(
@@ -883,31 +901,46 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
 
         # Filter columns if specified
         if columns_to_include:
+            print(f"=== COLUMN FILTERING ENABLED ===")
+            print(f"Filtering columns to include: {columns_to_include}")
             for sheet_data in all_sheets_data:
                 df_columns = sheet_data["columns"]
+                print(f"Processing sheet '{sheet_data['sheet_name']}' with columns: {df_columns}")
                 
                 # Map available columns to standard names
                 column_mapping, unmapped_columns = map_columns_to_standard(df_columns)
+                print(f"Column mapping for sheet '{sheet_data['sheet_name']}': {column_mapping}")
                 
                 # Find matching columns using the mapping system
                 matched_columns = []
                 missing_columns = []
+                column_rename_mapping = {}  # Track how to rename columns
                 
                 for requested_col in columns_to_include:
                     # First, try exact match
                     if requested_col in df_columns:
                         matched_columns.append(requested_col)
+                        # Keep the original name if it matches exactly
+                        column_rename_mapping[requested_col] = requested_col
+                        print(f"Exact match found for '{requested_col}' in sheet '{sheet_data['sheet_name']}'")
                     else:
                         # Try to find a match using the mapping system
                         found_match = False
+                        print(f"Looking for match for '{requested_col}' in column mapping: {column_mapping}")
+                        
                         for actual_col, standard_col in column_mapping.items():
-                            if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                            print(f"Checking if '{standard_col}' == '{requested_col}' or '{actual_col.lower()}' == '{requested_col.lower()}'")
+                            if standard_col == requested_col:
                                 matched_columns.append(actual_col)
+                                # Rename the actual column to the requested standard name
+                                column_rename_mapping[actual_col] = requested_col
                                 found_match = True
+                                print(f"Found match: '{actual_col}' -> '{requested_col}' (via standard mapping)")
                                 break
                         
                         if not found_match:
                             missing_columns.append(requested_col)
+                            print(f"Could not find match for '{requested_col}' in sheet '{sheet_data['sheet_name']}'")
                 
                 if missing_columns:
                     print(f"Warning: The following requested columns were not found in sheet '{sheet_data['sheet_name']}': {missing_columns}")
@@ -917,17 +950,31 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
                     for required_col in ['trade_name', 'sheet_name']:
                         if required_col in df_columns and required_col not in matched_columns:
                             matched_columns.append(required_col)
+                            # Keep original names for these special columns
+                            column_rename_mapping[required_col] = required_col
                     
-                    # Filter records to only include matched columns
+                    print(f"Final column mapping for sheet '{sheet_data['sheet_name']}': {column_rename_mapping}")
+                    
+                    # Filter records to only include matched columns and rename them
                     filtered_records = []
                     for record in sheet_data["records"]:
-                        filtered_record = {col: record.get(col) for col in matched_columns if col in record}
+                        filtered_record = {}
+                        for col in matched_columns:
+                            if col in record:
+                                # Use the renamed column name
+                                new_col_name = column_rename_mapping.get(col, col)
+                                filtered_record[new_col_name] = record[col]
                         filtered_records.append(filtered_record)
                     
                     sheet_data["records"] = filtered_records
-                    sheet_data["columns"] = matched_columns
-                    sheet_data["filtered_columns"] = matched_columns
+                    # Update columns list to reflect the renamed columns
+                    renamed_columns = [column_rename_mapping.get(col, col) for col in matched_columns]
+                    sheet_data["columns"] = renamed_columns
+                    sheet_data["filtered_columns"] = renamed_columns
                     sheet_data["missing_columns"] = missing_columns
+                    sheet_data["column_mapping"] = column_rename_mapping
+                    
+                    print(f"Filtered sheet '{sheet_data['sheet_name']}' to columns: {renamed_columns}")
 
         # Calculate totals
         total_records = sum(sheet["record_count"] for sheet in all_sheets_data)
@@ -949,16 +996,36 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
         for sheet_data in all_sheets_data:
             print(f"- Sheet '{sheet_data['sheet_name']}': {sheet_data['record_count']} records, trade '{sheet_data['trade_name']}'")
 
-        return {
+        # Prepare response
+        response_data = {
             "status": "success",
             "filename": filename,
             "total_sheets": total_sheets,
             "total_records": total_records,
             "all_trade_names": all_trade_names,
-            # "sheets_data": all_sheets_data,
             "data": all_records_combined,
             "images": images
         }
+        
+        # Add column mapping information if columns were filtered
+        if columns_to_include:
+            response_data["requested_columns"] = columns_to_include
+            response_data["column_mapping_applied"] = True
+            # Add sample of column mappings from first sheet
+            if all_sheets_data:
+                first_sheet = all_sheets_data[0]
+                if "column_mapping" in first_sheet:
+                    response_data["column_mapping"] = first_sheet["column_mapping"]
+                if "missing_columns" in first_sheet:
+                    response_data["missing_columns"] = first_sheet["missing_columns"]
+
+        print(f"=== FINAL RESPONSE DATA ===")
+        print(f"Response keys: {list(response_data.keys())}")
+        if "data" in response_data and response_data["data"]:
+            print(f"First record columns: {list(response_data['data'][0].keys())}")
+            print(f"Sample first record: {response_data['data'][0]}")
+
+        return response_data
 
     except HTTPException as he:
         # Re-raise our own HTTP exceptions
@@ -1277,6 +1344,11 @@ async def upload_all_sheets_from_url(
     Upload Excel file from URL and process all sheets, extracting vendor names from each sheet
     """
     try:
+        print(f"=== upload-all-sheets-from-url endpoint called ===")
+        print(f"file_url: {file_url}")
+        print(f"columns parameter: {columns}")
+        print(f"columns type: {type(columns)}")
+        
         # Download file from URL
         print(f"Downloading file from URL: {file_url}")
         content, filename = download_file_from_url(file_url)
@@ -1285,7 +1357,10 @@ async def upload_all_sheets_from_url(
         columns_to_include = None
         if columns:
             try:
+                print(f"Parsing columns JSON: {columns}")
                 columns_to_include = json.loads(columns)
+                print(f"Parsed columns_to_include: {columns_to_include}")
+                print(f"Type: {type(columns_to_include)}")
                 if not isinstance(columns_to_include, list):
                     raise ValueError("Columns must be a list")
             except (json.JSONDecodeError, ValueError) as e:
@@ -1293,6 +1368,8 @@ async def upload_all_sheets_from_url(
                     status_code=400,
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
+        
+        print(f"Final columns_to_include: {columns_to_include}")
         
         # Process all sheets using the new function
         return process_all_sheets_content(content, filename, columns_to_include)
