@@ -9,7 +9,9 @@ from datetime import datetime
 import os
 from io import BytesIO
 from collections import defaultdict
-
+import unicodedata
+import regex
+import re
 class EnhancedVendorAppWithAdvancedOCR:
     def __init__(self, root):
         self.root = root
@@ -416,58 +418,85 @@ class EnhancedVendorAppWithAdvancedOCR:
                 }
         return merged_tables
 
+
+
+
     def extract_vendor_details(self, text):
-        """Extract vendor details from text using patterns"""
+    
+
+    # Normalize text for accented letters and hidden spaces
+        text = unicodedata.normalize('NFKC', text)
+        text = text.replace("\xa0", " ")
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r"\n{2,}", "\n", text)
+
         details = {
-            "Vendor Name": "",
-            "Phone": "",
-            "Address": "",
-            "Date": ""
-        }
-        
-        # Vendor name patterns
+        "Vendor Name": "",
+        "GST Number": "",
+        "Phone": "",
+        "Address": "",
+        "Date": ""
+    }
+
+    # ------- Vendor name patterns -------
         name_patterns = [
-            r"vendor\s*[:]?\s*(.+)",
-            r"supplier\s*[:]?\s*(.+)",
-            r"company\s*[:]?\s*(.+)",
-            r"^(.+?)\n"
-        ]
-        
-        # Phone patterns
-        phone_patterns = [
-            r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b",
-            r"\b\d{2}[-.\s]?\d{8}\b",
-            r"\b\d{4}[-.\s]?\d{6,7}\b"
-        ]
-        
-        # Date patterns
-        date_patterns = [
-            r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b",
-            r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4}\b"
-        ]
-        
-        # Extract vendor name
+        r"^([\p{Lu}][\p{Lu}\s&.'’\-]{2,})",  # Unicode uppercase
+        r"vendor\s*[:]?\s*(.+)",
+        r"supplier\s*[:]?\s*(.+)",
+        r"company\s*[:]?\s*(.+)",
+        r"^(.+?)\n"
+    ]
+
+    # Extract Vendor Name
         for pattern in name_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
+            match = regex.search(pattern, text, flags=regex.MULTILINE)
             if match:
-                details["Vendor Name"] = match.group(1).strip()
+                name = match.group(1).strip()
+                name = re.sub(r"\s{2,}", " ", name)
+                details["Vendor Name"] = name
+            break
+
+    # Fallback: first ALL-CAPS style line
+        if not details["Vendor Name"]:
+            for line in text.splitlines():
+                line = line.strip()
+                if regex.match(r"^[\p{Lu}0-9&.,'’\- ]{3,}$", line):
+                    details["Vendor Name"] = line
                 break
-        
-        # Extract phone
+
+    # ------- GST Number -------
+        gst_pattern = r"\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z0-9]{1}Z[A-Z0-9]{1}\b"
+        match = re.search(gst_pattern, text)
+        if match:
+            details["GST Number"] = match.group(0)
+
+    # ------- Phone -------
+        phone_patterns = [
+        r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b",
+        r"\b\d{2}[-.\s]?\d{8}\b",
+        r"\b\d{4}[-.\s]?\d{6,7}\b"
+    ]
         for pattern in phone_patterns:
             match = re.search(pattern, text)
             if match:
                 details["Phone"] = match.group(0).strip()
-                break
-        
-        # Extract date
+            break
+
+    # ------- Date -------
+        date_patterns = [
+        r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b",
+        r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4}\b"
+    ]
         for pattern in date_patterns:
             match = re.search(pattern, text)
             if match:
                 details["Date"] = match.group(0).strip()
-                break
-        
+            break
+
         return details
+
+
+
 
     def extract_text_with_pymupdf(self, file_path):
         """Text extraction for vendor details"""
@@ -508,9 +537,7 @@ class EnhancedVendorAppWithAdvancedOCR:
             
             # Create DataFrame
             df = pd.DataFrame(best_table["data_rows"], columns=best_table["header"])
-            if "Quantity_1" in df.columns:
-                df["Quantity"] = df["Quantity_1"]
-                df.drop(columns=["Quantity_1"], inplace=True)
+            
             # Clean numeric columns
             numeric_columns = ["quantity", "rate", "amount", "total", "price", "cost"]
             for col in df.columns:
@@ -524,7 +551,6 @@ class EnhancedVendorAppWithAdvancedOCR:
                         # Only replace if we don't lose too much data
                         if numeric_series.notna().sum() >= len(df) * 0.5:
                             df[col] = numeric_series
-            
                     except:
                         pass
             return df, vendor_details
