@@ -9,6 +9,10 @@ from datetime import datetime
 import os
 from io import BytesIO
 from collections import defaultdict
+import cv2
+import numpy as np
+import pytesseract
+from PIL import Image, ImageEnhance, ImageFilter
 
 class EnhancedVendorAppWithAdvancedOCR:
     def __init__(self, root):
@@ -82,7 +86,8 @@ class EnhancedVendorAppWithAdvancedOCR:
             "Vendor Name": "",
             "Phone": "",
             "Address": "",
-            "Date": ""
+            "Date": "",
+            "GST Number": ""
         }
         
         # Initialize MongoDB
@@ -135,6 +140,292 @@ class EnhancedVendorAppWithAdvancedOCR:
         """Create the main dynamic content frame"""
         self.dynamic_frame = tk.Frame(self.root, bg="#fffde7")
         self.dynamic_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+    def preprocess_image_for_ocr(self, image):
+        """Enhanced image preprocessing for better OCR results"""
+        try:
+            # Convert PIL image to OpenCV format
+            opencv_image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+            
+            # Convert to grayscale
+            gray = cv2.cvtColor(opencv_image, cv2.COLOR_BGR2GRAY)
+            
+            # Apply Gaussian blur to reduce noise
+            blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+            
+            # Apply adaptive thresholding
+            thresh = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                         cv2.THRESH_BINARY, 11, 2)
+            
+            # Morphological operations to clean up the image
+            kernel = np.ones((2, 2), np.uint8)
+            cleaned = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+            
+            # Convert back to PIL format
+            processed_image = Image.fromarray(cleaned)
+            
+            # Enhance contrast
+            enhancer = ImageEnhance.Contrast(processed_image)
+            enhanced = enhancer.enhance(2.0)
+            
+            return enhanced
+        except Exception as e:
+            print(f"Error in image preprocessing: {e}")
+            return image
+
+    def extract_text_from_images(self, file_path):
+        """Extract text from images in PDF using OCR"""
+        image_texts = []
+        
+        try:
+            doc = fitz.open(file_path)
+            
+            for page_num in range(len(doc)):
+                page = doc.load_page(page_num)
+                
+                # Get images from the page
+                image_list = page.get_images()
+                
+                for img_index, img in enumerate(image_list):
+                    try:
+                        # Get the image
+                        xref = img[0]
+                        pix = fitz.Pixmap(doc, xref)
+                        
+                        # Convert to PIL Image
+                        if pix.n - pix.alpha < 4:  # GRAY or RGB
+                            img_data = pix.tobytes("ppm")
+                            img_pil = Image.open(BytesIO(img_data))
+                        else:  # CMYK: convert to RGB first
+                            pix = fitz.Pixmap(fitz.csRGB, pix)
+                            img_data = pix.tobytes("ppm")
+                            img_pil = Image.open(BytesIO(img_data))
+                        
+                        # Preprocess image for better OCR
+                        processed_img = self.preprocess_image_for_ocr(img_pil)
+                        
+                        # Perform OCR with different configurations
+                        ocr_configs = [
+                            '--psm 6',  # Uniform block of text
+                            '--psm 8',  # Single word
+                            '--psm 7',  # Single text line
+                            '--psm 13'  # Raw line
+                        ]
+                        
+                        for config in ocr_configs:
+                            try:
+                                text = pytesseract.image_to_string(processed_img, config=config)
+                                if text.strip():
+                                    image_texts.append(text.strip())
+                                    break  # Use first successful extraction
+                            except:
+                                continue
+                        
+                        pix = None  # Clean up
+                        
+                    except Exception as e:
+                        print(f"Error processing image {img_index} on page {page_num}: {e}")
+                        continue
+            
+            doc.close()
+            
+        except Exception as e:
+            print(f"Error extracting text from images: {e}")
+        
+        return image_texts
+
+    def extract_vendor_name_advanced(self, text, image_texts=None):
+        """Advanced vendor name extraction from text and images"""
+        vendor_info = {
+            "name": "",
+            "confidence": 0,
+            "source": ""
+        }
+        
+        # Combine text sources
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # Enhanced vendor name patterns
+        vendor_patterns = [
+            # Company name patterns
+            r"(?:company|firm|enterprise|corporation|corp|ltd|limited|inc|pvt)\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:pvt\.?\s*ltd|limited|inc|corp|corporation)",
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:associates?|studio|designs?|décor)",
+            
+            # Vendor/Supplier patterns
+            r"vendor\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"supplier\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"from\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            
+            # Header/Title patterns
+            r"^([A-Z][A-Za-z\s&.,-]{2,50})\s*(?:\n|\r)",  # First line company name
+            r"^([A-Z\s&.,-]{3,50})\s*$",  # All caps company name
+            
+            # Address-based patterns
+            r"([A-Z][A-Za-z\s&.,-]{2,50}),?\s*\d+[,\s]",  # Company before address
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s*(?:road|street|avenue|floor|building)",
+            
+            # Email-based patterns
+            r"([A-Z][A-Za-z\s&.,-]{2,50})@",
+            
+            # GST-based patterns (company name often appears near GST)
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s*gst\s*no",
+            r"gst\s*no.*?([A-Z][A-Za-z\s&.,-]{2,50})",
+        ]
+        
+        # Known vendor names from the documents
+        known_vendors = {
+            "PSR ASSOCIATE": 90,
+            "SHREE DESIGN DÉCOR": 90,
+            "SHREE DESIGN DECOR": 90,
+            "SIDH GRANITES PVT. LTD.": 85,
+            "VITA MODERNA": 85,
+            "KITCHEN STUDIO": 85,
+            "BEAUVUE STILEDIVITA PRIVATE LIMITED": 85,
+            "EURO MUMBAI": 80,
+            "KKD STUDIO": 80
+        }
+        
+        # Check for known vendors first
+        text_upper = combined_text.upper()
+        for vendor, confidence in known_vendors.items():
+            if vendor.upper() in text_upper:
+                if confidence > vendor_info["confidence"]:
+                    vendor_info["name"] = vendor
+                    vendor_info["confidence"] = confidence
+                    vendor_info["source"] = "Known vendor match"
+        
+        # If no known vendor found, use pattern matching
+        if vendor_info["confidence"] < 80:
+            for pattern in vendor_patterns:
+                matches = re.finditer(pattern, combined_text, re.IGNORECASE | re.MULTILINE)
+                for match in matches:
+                    candidate = match.group(1).strip()
+                    
+                    # Clean and validate candidate
+                    candidate = re.sub(r'[^\w\s&.,-]', '', candidate).strip()
+                    
+                    # Skip invalid candidates
+                    if len(candidate) < 3 or len(candidate) > 50:
+                        continue
+                    if candidate.lower() in ['to', 'from', 'date', 'phone', 'email', 'address']:
+                        continue
+                    
+                    # Calculate confidence based on various factors
+                    confidence = 60
+                    
+                    # Bonus for certain keywords
+                    if any(word in candidate.lower() for word in ['studio', 'design', 'associate', 'pvt', 'ltd']):
+                        confidence += 20
+                    
+                    # Bonus for proper capitalization
+                    if candidate[0].isupper():
+                        confidence += 10
+                    
+                    # Bonus for length
+                    if 10 <= len(candidate) <= 30:
+                        confidence += 10
+                    
+                    if confidence > vendor_info["confidence"]:
+                        vendor_info["name"] = candidate
+                        vendor_info["confidence"] = confidence
+                        vendor_info["source"] = f"Pattern: {pattern[:30]}..."
+        
+        return vendor_info
+
+    def extract_gst_number(self, text, image_texts=None):
+        """Extract GST number from text and images"""
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # GST number patterns (15 characters)
+        gst_patterns = [
+            r'GST\s*(?:NO\.?|NUMBER)?\s*:?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+            r'GSTIN\s*:?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+            r'([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+        ]
+        
+        for pattern in gst_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                return matches[0]
+        
+        return ""
+
+    def extract_vendor_details(self, text, image_texts=None):
+        """Extract vendor details from text using enhanced patterns"""
+        details = {
+            "Vendor Name": "",
+            "Phone": "",
+            "Address": "",
+            "Date": "",
+            "GST Number": ""
+        }
+        
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # Extract vendor name using advanced method
+        vendor_info = self.extract_vendor_name_advanced(text, image_texts)
+        details["Vendor Name"] = vendor_info["name"]
+        
+        # Extract GST number
+        details["GST Number"] = self.extract_gst_number(text, image_texts)
+        
+        # Phone patterns
+        phone_patterns = [
+            r'\b(?:\+91[-.\s]?)?[789]\d{9}\b',  # Indian mobile
+            r'\b(?:\+91[-.\s]?)?[0-9]{2,4}[-.\s]?[0-9]{7,8}\b',  # Landline
+            r'(?:phone|ph|mob|mobile|tel)\s*:?\s*([\d\s\-+()]{10,15})',
+        ]
+        
+        for pattern in phone_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                # Clean phone number
+                phone = re.sub(r'[^\d+]', '', matches[0])
+                if len(phone) >= 10:
+                    details["Phone"] = matches[0]
+                    break
+        
+        # Date patterns
+        date_patterns = [
+            r'\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b',
+            r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2},? \d{4}\b',
+            r'date\s*:?\s*([\d\-/\s]{8,12})',
+        ]
+        
+        for pattern in date_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                details["Date"] = matches[0]
+                break
+        
+        # Address extraction (simplified)
+        address_patterns = [
+            r'(?:address|addr)\s*:?\s*([A-Za-z0-9\s,.-]{10,100})',
+            r'([A-Za-z0-9\s,.-]+(?:road|street|avenue|floor|building|mumbai|delhi|bangalore)[A-Za-z0-9\s,.-]*)',
+        ]
+        
+        for pattern in address_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                address = matches[0].strip()
+                if len(address) > 10:
+                    details["Address"] = address[:100]  # Limit length
+                    break
+        
+        return details
 
     # Enhanced PDF processing methods from test_prac.py
     def clean_header_cell(self, cell):
@@ -416,59 +707,6 @@ class EnhancedVendorAppWithAdvancedOCR:
                 }
         return merged_tables
 
-    def extract_vendor_details(self, text):
-        """Extract vendor details from text using patterns"""
-        details = {
-            "Vendor Name": "",
-            "Phone": "",
-            "Address": "",
-            "Date": ""
-        }
-        
-        # Vendor name patterns
-        name_patterns = [
-            r"vendor\s*[:]?\s*(.+)",
-            r"supplier\s*[:]?\s*(.+)",
-            r"company\s*[:]?\s*(.+)",
-            r"^(.+?)\n"
-        ]
-        
-        # Phone patterns
-        phone_patterns = [
-            r"\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b",
-            r"\b\d{2}[-.\s]?\d{8}\b",
-            r"\b\d{4}[-.\s]?\d{6,7}\b"
-        ]
-        
-        # Date patterns
-        date_patterns = [
-            r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b",
-            r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4}\b"
-        ]
-        
-        # Extract vendor name
-        for pattern in name_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                details["Vendor Name"] = match.group(1).strip()
-                break
-        
-        # Extract phone
-        for pattern in phone_patterns:
-            match = re.search(pattern, text)
-            if match:
-                details["Phone"] = match.group(0).strip()
-                break
-        
-        # Extract date
-        for pattern in date_patterns:
-            match = re.search(pattern, text)
-            if match:
-                details["Date"] = match.group(0).strip()
-                break
-        
-        return details
-
     def extract_text_with_pymupdf(self, file_path):
         """Text extraction for vendor details"""
         with open(file_path, 'rb') as f:
@@ -483,11 +721,16 @@ class EnhancedVendorAppWithAdvancedOCR:
         return "\n".join(pages_text)
 
     def process_pdf_enhanced(self, file_path):
-        """Enhanced PDF processing combining both approaches"""
+        """Enhanced PDF processing combining both approaches with image OCR"""
         try:
             # Extract text for vendor details
             full_text = self.extract_text_with_pymupdf(file_path)
-            vendor_details = self.extract_vendor_details(full_text)
+            
+            # Extract text from images using OCR
+            image_texts = self.extract_text_from_images(file_path)
+            
+            # Extract vendor details using both text and image OCR
+            vendor_details = self.extract_vendor_details(full_text, image_texts)
             
             # Extract tables with enhanced logic
             tables_raw = self.extract_tables_with_pdfplumber_enhanced(file_path)
@@ -508,9 +751,7 @@ class EnhancedVendorAppWithAdvancedOCR:
             
             # Create DataFrame
             df = pd.DataFrame(best_table["data_rows"], columns=best_table["header"])
-            if "Quantity_1" in df.columns:
-                df["Quantity"] = df["Quantity_1"]
-                df.drop(columns=["Quantity_1"], inplace=True)
+            
             # Clean numeric columns
             numeric_columns = ["quantity", "rate", "amount", "total", "price", "cost"]
             for col in df.columns:
@@ -524,7 +765,6 @@ class EnhancedVendorAppWithAdvancedOCR:
                         # Only replace if we don't lose too much data
                         if numeric_series.notna().sum() >= len(df) * 0.5:
                             df[col] = numeric_series
-            
                     except:
                         pass
             return df, vendor_details
@@ -543,7 +783,8 @@ class EnhancedVendorAppWithAdvancedOCR:
                 "Vendor Name": "",
                 "Phone": "",
                 "Address": "",
-                "Date": ""
+                "Date": "",
+                "GST Number": ""
             }
             self.clear_dynamic_frame()
             self.update_vendor_dropdown()
@@ -552,7 +793,7 @@ class EnhancedVendorAppWithAdvancedOCR:
             messagebox.showerror("Refresh Error", f"Error during refresh: {str(e)}")
 
     def show_enhanced_mapping_ui(self):
-        """Show extracted data with vendor details"""
+        """Show extracted data with vendor details including GST"""
         self.clear_dynamic_frame()
         
         # Create scrollable container
@@ -572,21 +813,36 @@ class EnhancedVendorAppWithAdvancedOCR:
         main_canvas.pack(side="left", fill="both", expand=True)
         
         # Vendor details frame
-        vendor_frame = tk.LabelFrame(main_scrollable_frame, text="🏢 Vendor Details", 
+        vendor_frame = tk.LabelFrame(main_scrollable_frame, text="🏢 Enhanced Vendor Details", 
                                  font=("Arial", 12, "bold"), bg="#fffde7", fg="#f57c00", padx=10, pady=10)
         vendor_frame.pack(fill="x", padx=5, pady=10)
         
-        # Display vendor details
+        # Display vendor details with enhanced formatting
         details_text = ""
         for key, value in self.vendor_details.items():
             if value:
-                details_text += f"• {key}: {value}\n"
+                if key == "Vendor Name":
+                    details_text += f"🏢 {key}: {value}\n"
+                elif key == "GST Number":
+                    details_text += f"📄 {key}: {value}\n"
+                elif key == "Phone":
+                    details_text += f"📞 {key}: {value}\n"
+                elif key == "Date":
+                    details_text += f"📅 {key}: {value}\n"
+                elif key == "Address":
+                    details_text += f"🏠 {key}: {value}\n"
+                else:
+                    details_text += f"• {key}: {value}\n"
         
         if not details_text:
             details_text = "⚠️ No vendor details extracted"
+        
+        # Update vendor name in combo box if found
+        if self.vendor_details.get("Vendor Name"):
+            self.vendor_name.set(self.vendor_details["Vendor Name"])
             
         tk.Label(vendor_frame, text=details_text, font=("Arial", 11), 
-                bg="#fffde7", justify="left").pack(anchor="w", padx=10, pady=5)
+                bg="#fffde7", justify="left", wraplength=800).pack(anchor="w", padx=10, pady=5)
         
         # Data frame
         data_frame = tk.LabelFrame(main_scrollable_frame, text="📊 Enhanced Extracted Table Data", 
@@ -595,7 +851,7 @@ class EnhancedVendorAppWithAdvancedOCR:
         
         if self.df is not None and not self.df.empty:
             # Summary
-            summary_text = f"✅ Found {len(self.df)} structured table rows with enhanced processing"
+            summary_text = f"✅ Found {len(self.df)} structured table rows with enhanced processing and OCR"
             tk.Label(data_frame, text=summary_text, font=("Arial", 11, "bold"), 
                     bg="#fffde7", fg="#4caf50").pack(pady=5)
             
@@ -653,7 +909,7 @@ class EnhancedVendorAppWithAdvancedOCR:
                      bg="#ff9800", fg="white", command=self.export_structured_data).pack(side=tk.LEFT, padx=10)
 
     def save_structured_data(self):
-        """Save structured data to database"""
+        """Save structured data to database with enhanced vendor info"""
         if self.db is None:
             messagebox.showerror("Database Error", "No database connection available.")
             return
@@ -662,7 +918,8 @@ class EnhancedVendorAppWithAdvancedOCR:
             messagebox.showerror("Error", "No data to save.")
             return
             
-        vendor = self.vendor_name.get().strip()
+        # Use extracted vendor name if available, otherwise use manual input
+        vendor = self.vendor_details.get("Vendor Name") or self.vendor_name.get().strip()
         if not vendor:
             messagebox.showerror("Error", "Vendor name is required")
             return
@@ -674,6 +931,11 @@ class EnhancedVendorAppWithAdvancedOCR:
             for record in records:
                 record['vendor_name'] = vendor
                 record['file_path'] = self.file_path
+                record['gst_number'] = self.vendor_details.get("GST Number", "")
+                record['vendor_phone'] = self.vendor_details.get("Phone", "")
+                record['vendor_address'] = self.vendor_details.get("Address", "")
+                record['extraction_date'] = datetime.now()
+                record['processing_method'] = 'enhanced_extraction_with_ocr'
             
             collection.insert_many(records)
             
@@ -681,9 +943,10 @@ class EnhancedVendorAppWithAdvancedOCR:
             ✅ Data successfully saved to MongoDB with enhanced processing!
             
             📊 Vendor: {vendor}
+            📄 GST: {self.vendor_details.get("GST Number", "Not found")}
             📋 Records: {len(records)}
             🗂️ Collection: te1
-            🔧 Method: Enhanced Extraction
+            🔧 Method: Enhanced Extraction with OCR
             """
             
             messagebox.showinfo("Success", success_message)
@@ -694,13 +957,13 @@ class EnhancedVendorAppWithAdvancedOCR:
             messagebox.showerror("Error", f"Failed to save data:\n{e}")
 
     def export_structured_data(self):
-        """Export data to Excel"""
+        """Export data to Excel with enhanced vendor information"""
         if self.df is None or self.df.empty:
             messagebox.showerror("Error", "No data to export")
             return
         
         try:
-            vendor = self.vendor_name.get().strip() or "Unknown"
+            vendor = self.vendor_details.get("Vendor Name") or self.vendor_name.get().strip() or "Unknown"
             filename = f"{vendor}_enhanced_data_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
             
             file_path = filedialog.asksaveasfilename(
@@ -710,7 +973,14 @@ class EnhancedVendorAppWithAdvancedOCR:
             )
             
             if file_path:
-                self.df.to_excel(file_path, index=False)
+                # Create a copy of the dataframe with vendor details
+                export_df = self.df.copy()
+                export_df['vendor_name'] = vendor
+                export_df['gst_number'] = self.vendor_details.get("GST Number", "")
+                export_df['vendor_phone'] = self.vendor_details.get("Phone", "")
+                export_df['extraction_date'] = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+                
+                export_df.to_excel(file_path, index=False)
                 messagebox.showinfo("Success", f"✅ Enhanced data exported to:\n{file_path}")
                 
         except Exception as e:
@@ -743,11 +1013,6 @@ class EnhancedVendorAppWithAdvancedOCR:
         file_path = filedialog.askopenfilename(filetypes=[("PDF files", "*.pdf")])
         if not file_path:
             return
-            
-        vendor = self.vendor_name.get().strip()
-        if not vendor:
-            messagebox.showerror("Error", "Please enter a vendor name first")
-            return
 
         try:
             self.file_path = file_path
@@ -755,12 +1020,14 @@ class EnhancedVendorAppWithAdvancedOCR:
             # Show processing message
             processing_window = tk.Toplevel(self.root)
             processing_window.title("Processing PDF")
-            processing_window.geometry("300x100")
+            processing_window.geometry("350x120")
             processing_window.transient(self.root)
             processing_window.grab_set()
             
             tk.Label(processing_window, text="🔄 Processing PDF with enhanced extraction...", 
-                    font=("Arial", 12)).pack(pady=30)
+                    font=("Arial", 12)).pack(pady=20)
+            tk.Label(processing_window, text="Including OCR from images and GST detection", 
+                    font=("Arial", 10), fg="gray").pack()
             
             self.root.update()
             
@@ -770,7 +1037,11 @@ class EnhancedVendorAppWithAdvancedOCR:
             processing_window.destroy()
             
             if self.df is None or self.df.empty:
-                messagebox.showwarning("No Data", "No table data found in PDF file with enhanced processing")
+                # Show vendor details even if no table data
+                if any(self.vendor_details.values()):
+                    self.show_enhanced_mapping_ui()
+                else:
+                    messagebox.showwarning("No Data", "No table data or vendor information found in PDF file")
                 return
                 
             self.show_enhanced_mapping_ui()
@@ -807,7 +1078,7 @@ class EnhancedVendorAppWithAdvancedOCR:
             messagebox.showerror("Error", f"Failed to fetch data:\n{e}")
 
     def create_data_display(self, records, vendor):
-        """Create display for data from database"""
+        """Create display for data from database with enhanced info"""
         # Create main container
         data_container = tk.Frame(self.dynamic_frame, bg="#fff8e1")
         data_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
@@ -816,13 +1087,24 @@ class EnhancedVendorAppWithAdvancedOCR:
         header_frame = tk.Frame(data_container, bg="#2196f3", pady=10)
         header_frame.pack(fill=tk.X, pady=(0, 10))
         
-        enhanced_count = sum(1 for r in records if r.get('processing_method') == 'enhanced_extraction')
-        header_text = f"📊 Vendor Data: {vendor} ({len(records)} records"
+        enhanced_count = sum(1 for r in records if r.get('processing_method') == 'enhanced_extraction_with_ocr')
+        gst_count = sum(1 for r in records if r.get('gst_number'))
+        
+        header_text = f"📊 Vendor Data: {vendor} ({len(records)} records)"
         if enhanced_count > 0:
-            header_text += f" • {enhanced_count} enhanced"
+            header_text += f" • {enhanced_count} enhanced with OCR"
+        if gst_count > 0:
+            header_text += f" • {gst_count} with GST"
             
         tk.Label(header_frame, text=header_text, 
                 font=("Arial", 16, "bold"), bg="#2196f3", fg="white").pack()
+        
+        # Show GST numbers if available
+        gst_numbers = set(r.get('gst_number') for r in records if r.get('gst_number'))
+        if gst_numbers:
+            gst_text = f"📄 GST Numbers: {', '.join(gst_numbers)}"
+            tk.Label(header_frame, text=gst_text, 
+                    font=("Arial", 10), bg="#2196f3", fg="white").pack()
         
         # Control buttons
         controls_frame = tk.Frame(header_frame, bg="#2196f3")
@@ -837,7 +1119,7 @@ class EnhancedVendorAppWithAdvancedOCR:
         self.create_data_table(records, data_container)
 
     def create_data_table(self, records, container):
-        """Create table for data display"""
+        """Create table for data display with enhanced columns"""
         # Table container
         table_frame = tk.Frame(container, bg="#fff8e1", relief=tk.RIDGE, bd=2)
         table_frame.pack(fill=tk.BOTH, expand=True)
@@ -849,10 +1131,15 @@ class EnhancedVendorAppWithAdvancedOCR:
         
         # Priority columns to show first
         priority_cols = ['Serial Number', 'Description', 'Quantity', 'Rate', 'Amount']
+        vendor_cols = ['gst_number', 'vendor_phone', 'vendor_address']
         other_cols = ['source_page', 'extraction_date', 'processing_method']
         
         display_columns = []
         for col in priority_cols:
+            if col in all_columns:
+                display_columns.append(col)
+        
+        for col in vendor_cols:
             if col in all_columns:
                 display_columns.append(col)
         
@@ -870,11 +1157,15 @@ class EnhancedVendorAppWithAdvancedOCR:
         
         # Configure columns
         for col in display_columns:
-            tree.heading(col, text=col)
+            tree.heading(col, text=col.replace('_', ' ').title())
             if 'description' in col.lower():
                 tree.column(col, width=350)
             elif col in ['extraction_date', 'processing_method']:
                 tree.column(col, width=150)
+            elif col in ['gst_number', 'vendor_phone']:
+                tree.column(col, width=120)
+            elif col == 'vendor_address':
+                tree.column(col, width=200)
             else:
                 tree.column(col, width=100)
         
@@ -900,6 +1191,8 @@ class EnhancedVendorAppWithAdvancedOCR:
                     value = value.strftime('%Y-%m-%d %H:%M')
                 elif col.lower() == 'description' and len(str(value)) > 80:
                     value = str(value)[:77] + '...'
+                elif col == 'vendor_address' and len(str(value)) > 50:
+                    value = str(value)[:47] + '...'
                 values.append(str(value))
             tree.insert('', 'end', values=values)
 
@@ -932,10 +1225,10 @@ class EnhancedVendorAppWithAdvancedOCR:
         
         status_text = """
         ✅ Ready to process vendor documents with enhanced extraction
-        📊 Enhanced Extracts: All table columns with smart header mapping
-        🧠 Features: Advanced header detection, table merging, data cleaning
-        📄 Supports: PDF files with complex table structures
-        🗃️ Stores data in MongoDB: check.te1
+        📊 Enhanced Features: Smart vendor name detection, OCR from images, GST extraction
+        🧠 Advanced Processing: Header detection, table merging, data cleaning
+        📄 Supports: PDF files with complex structures and embedded images
+        🗃️ Enhanced Storage: Vendor details, GST numbers, extraction metadata
         """
             
         tk.Label(success_frame, text=status_text, 
@@ -943,6 +1236,26 @@ class EnhancedVendorAppWithAdvancedOCR:
 
 
 if __name__ == "__main__":
-    root = tk.Tk()
-    app = EnhancedVendorAppWithAdvancedOCR(root)
-    root.mainloop()
+    try:
+        # Check if required libraries are available
+        import pytesseract
+        import cv2
+        from PIL import Image
+        
+        root = tk.Tk()
+        app = EnhancedVendorAppWithAdvancedOCR(root)
+        root.mainloop()
+        
+    except ImportError as e:
+        print(f"Missing required library: {e}")
+        print("Please install required libraries:")
+        print("pip install pytesseract opencv-python pillow")
+        print("Also ensure tesseract-ocr is installed on your system")
+        
+        # Run without OCR features
+        root = tk.Tk()
+        messagebox.showwarning("OCR Libraries Missing", 
+                             "OCR libraries not found. Running with limited functionality.\n"
+                             "Install pytesseract, opencv-python, and pillow for full features.")
+        app = EnhancedVendorAppWithAdvancedOCR(root)
+        root.mainloop()
