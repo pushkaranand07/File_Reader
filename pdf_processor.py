@@ -78,56 +78,74 @@ class PDFProcessor:
         doc.close()
         return "\n".join(pages_text)
 
-    def extract_vendor_details(self, text):
-        """Extract vendor details from text using patterns"""
+
+
+
+    def extract_vendor_details(self, text, image_texts=None):
+        """Extract vendor details from text using enhanced patterns"""
         details = {
             "Vendor Name": "",
             "Phone": "",
             "Address": "",
-            "Date": ""
+            "Date": "",
+            "GST Number": ""
         }
         
-        # Vendor name patterns
-        name_patterns = [
-            r"vendor\s*[:]?\s*(.+)",
-            r"supplier\s*[:]?\s*(.+)",
-            r"company\s*[:]?\s*(.+)",
-            r"^(.+?)\n"
-        ]
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # Extract vendor name using advanced method
+        vendor_info = self.extract_vendor_name_advanced(text, image_texts)
+        details["Vendor Name"] = vendor_info["name"]
+        
+        # Extract GST number
+        details["GST Number"] = self.extract_gst_number(text, image_texts)
         
         # Phone patterns
         phone_patterns = [
-            r"\b\d{3}[-.\\s]?\d{3}[-.\\s]?\d{4}\b",
-            r"\b\d{2}[-.\\s]?\d{8}\b",
-            r"\b\d{4}[-.\\s]?\d{6,7}\b"
+            r'\b(?:\+91[-.\s]?)?[789]\d{9}\b',  # Indian mobile
+            r'\b(?:\+91[-.\s]?)?[0-9]{2,4}[-.\s]?[0-9]{7,8}\b',  # Landline
+            r'(?:phone|ph|mob|mobile|tel)\s*:?\s*([\d\s\-+()]{10,15})',
         ]
+        
+        for pattern in phone_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                # Clean phone number
+                phone = re.sub(r'[^\d+]', '', matches[0])
+                if len(phone) >= 10:
+                    details["Phone"] = matches[0]
+                    break
         
         # Date patterns
         date_patterns = [
-            r"\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b",
-            r"\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2}, \d{4}\b"
+            r'\b\d{1,2}[-/]\d{1,2}[-/]\d{2,4}\b',
+            r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* \d{1,2},? \d{4}\b',
+            r'date\s*:?\s*([\d\-/\s]{8,12})',
         ]
         
-        # Extract vendor name
-        for pattern in name_patterns:
-            match = re.search(pattern, text, re.IGNORECASE)
-            if match:
-                details["Vendor Name"] = match.group(1).strip()
-                break
-        
-        # Extract phone
-        for pattern in phone_patterns:
-            match = re.search(pattern, text)
-            if match:
-                details["Phone"] = match.group(0).strip()
-                break
-        
-        # Extract date
         for pattern in date_patterns:
-            match = re.search(pattern, text)
-            if match:
-                details["Date"] = match.group(0).strip()
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                details["Date"] = matches[0]
                 break
+        
+        # Address extraction (simplified)
+        address_patterns = [
+            r'(?:address|addr)\s*:?\s*([A-Za-z0-9\s,.-]{10,100})',
+            r'([A-Za-z0-9\s,.-]+(?:road|street|avenue|floor|building|mumbai|delhi|bangalore)[A-Za-z0-9\s,.-]*)',
+        ]
+        
+        for pattern in address_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                address = matches[0].strip()
+                if len(address) > 10:
+                    details["Address"] = address[:100]  # Limit length
+                    break
         
         return details
 
