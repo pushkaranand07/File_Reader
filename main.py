@@ -607,11 +607,21 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
             "Estimated_Quantity": "quantity",
             "Actual_Quantity": "quantity",
             "Actual Quantity": "quantity",
-            "Qty": "quantity",
             "Estimated_Total": "total",
             "Actual_Total": "total",
             "Rate_Inr_": "rate",
-            "Estimated_Area": "quantity"
+            "Estimated_Area": "quantity",
+            
+            "Floor": "floor",
+            "Zone": "zone",
+            "Description": "description",
+            "Specification": "specification",
+            "Brand": "brand",
+            "Unit": "unit",
+            "Rate": "rate",
+            "Total":"total",
+            "Qty": "quantity",
+            
         }
         for sheet_data in all_sheets_data:
             modified_records = []
