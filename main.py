@@ -604,7 +604,10 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
         all_records_combined = []
         column_renaming_map = {
             "Estimated Quantity": "quantity",
+            "Estimated_Quantity": "quantity",
+            "Actual_Quantity": "quantity",
             "Actual Quantity": "quantity",
+            "Qty": "quantity",
             "Estimated_Total": "total",
             "Actual_Total": "total",
             "Rate_Inr_": "rate",
