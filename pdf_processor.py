@@ -38,8 +38,27 @@ class PDFProcessor:
             "total qty": "Quantity",
             
             # Rate
-            "rate": "Rate", "price": "Rate", "unit price": "Rate", "cost": "Rate",
-            "unit cost": "Rate", "amount": "Rate", "value": "Rate"
+            "rate": "Rate", "price": "Rate", "unit price": "Rate", "cost": "Rate", 
+            "unit cost": "Rate", "selling price": "Rate", "price per unit": "Rate",
+            
+            # Amount
+            "amount": "Amount", "total": "Amount", "value": "Amount", "net amount": "Amount",
+            "subtotal": "Amount", "line total": "Amount", "item total": "Amount",
+            
+            # Unit
+            "unit": "Unit", "uom": "Unit", "measure": "Unit", "unit of measure": "Unit",
+            
+            # HSN
+            "hsn": "HSN", "hsn code": "HSN", "sac": "HSN", "sac code": "HSN", 
+            "tax code": "HSN", "gst code": "HSN", "hsn/sac code": "HSN",
+            
+            # GST
+            "gst": "GST", "gst rate": "GST", "tax": "GST", "tax rate": "GST", 
+            "gst amount": "GST", "tax amount": "GST", "vat": "GST",
+            
+            # Additional fields
+            "make": "Make", "discount": "Discount", "discount rate": "Discount",
+            "discounted rate": "Discounted Rate", "comments": "Comments",
         }
         
         self.COMMON_HEADERS = list(self.HEADER_MAP.keys())
@@ -48,7 +67,8 @@ class PDFProcessor:
             "Vendor Name": "",
             "Phone": "",
             "Address": "",
-            "Date": ""
+            "Date": "",
+            "GST Number": ""
         }
 
     def clean_header_cell(self, cell):
@@ -59,6 +79,90 @@ class PDFProcessor:
         cell_clean = re.sub(r'[^\w\s.%/()-]', '', cell.lower())
         cell_clean = ' '.join(cell_clean.split())
         return cell_clean
+
+    def is_likely_header(self, cell):
+        """Enhanced header detection with better matching"""
+        cell_clean = self.clean_header_cell(cell)
+        if not cell_clean:
+            return False
+        
+        # Direct matches first
+        if cell_clean in self.COMMON_HEADERS:
+            return True
+            
+        # Check for partial matches
+        for hdr in self.COMMON_HEADERS:
+            if len(cell_clean) >= 2 and len(hdr) >= 2:
+                # Allow partial matches for longer headers
+                if (cell_clean in hdr and len(cell_clean) >= len(hdr) * 0.6) or \
+                   (hdr in cell_clean and len(hdr) >= len(cell_clean) * 0.6):
+                    return True
+        
+        # Check for common business table headers that might not be in our list
+        business_headers = ['name', 'type', 'area', 'location', 'floor', 'opening', 'width', 'height']
+        if cell_clean in business_headers:
+            return True
+            
+        return False
+
+    def map_common_headers(self, header):
+        """Enhanced header mapping with better matching"""
+        standardized = []
+        
+        for h in header:
+            found = False
+            clean_h = self.clean_header_cell(h)
+            if not clean_h:
+                standardized.append("")
+                continue
+
+            # Try exact match first
+            if clean_h in self.HEADER_MAP:
+                standardized.append(self.HEADER_MAP[clean_h])
+                found = True
+            else:
+                # Try partial matches for longer keys first
+                sorted_keys = sorted(self.HEADER_MAP.keys(), key=len, reverse=True)
+                for key in sorted_keys:
+                    if key in clean_h or clean_h in key:
+                        standardized.append(self.HEADER_MAP[key])
+                        found = True
+                        break
+                    
+            if not found:
+                standardized.append(clean_h)
+                
+        return standardized
+
+    def promote_header_if_possible(self, row, fallback_header):
+        """Enhanced header promotion with better logic"""
+        header = []
+        
+        for i, cell in enumerate(row):
+            cell_content = str(cell).strip() if cell is not None else ""
+            
+            if not cell_content or "unnamed" in cell_content.lower():
+                # Use fallback but check if it's a known header
+                fallback = fallback_header[i] if i < len(fallback_header) else f"col{i+1}"
+                header.append(self.clean_header_cell(fallback))
+            else:
+                cleaned = self.clean_header_cell(cell)
+                header.append(cleaned)
+        
+        # Map to common headers
+        header = self.map_common_headers(header)
+        
+        # Ensure unique headers
+        seen = {}
+        new_header = []
+        for h in header:
+            if h not in seen:
+                seen[h] = 0
+                new_header.append(h)
+            else:
+                seen[h] += 1
+                new_header.append(f"{h}_{seen[h]}")
+        return new_header
 
     def extract_text_with_pymupdf(self, file_path_or_content):
         """Text extraction for vendor details"""
@@ -78,8 +182,130 @@ class PDFProcessor:
         doc.close()
         return "\n".join(pages_text)
 
+    def extract_vendor_name_advanced(self, text, image_texts=None):
+        """Advanced vendor name extraction from text and images"""
+        vendor_info = {
+            "name": "",
+            "confidence": 0,
+            "source": ""
+        }
+        
+        # Combine text sources
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # Enhanced vendor name patterns
+        vendor_patterns = [
+            # Company name patterns
+            r"(?:company|firm|enterprise|corporation|corp|ltd|limited|inc|pvt)\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:pvt\.?\s*ltd|limited|inc|corp|corporation)",
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:associates?|studio|designs?|dÃ©cor)",
+            
+            # Vendor/Supplier patterns
+            r"vendor\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"supplier\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            r"from\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
+            
+            # Header/Title patterns
+            r"^([A-Z][A-Za-z\s&.,-]{2,50})\s*(?:\n|\r)",  # First line company name
+            r"^([A-Z\s&.,-]{3,50})\s*$",  # All caps company name
+            
+            # Address-based patterns
+            r"([A-Z][A-Za-z\s&.,-]{2,50}),?\s*\d+[,\s]",  # Company before address
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s*(?:road|street|avenue|floor|building)",
+            
+            # Email-based patterns
+            r"([A-Z][A-Za-z\s&.,-]{2,50})@",
+            
+            # GST-based patterns (company name often appears near GST)
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s*gst\s*no",
+            r"gst\s*no.*?([A-Z][A-Za-z\s&.,-]{2,50})",
+        ]
+        
+        # Known vendor names from the documents
+        known_vendors = {
+            "PSR ASSOCIATE": 90,
+            "SHREE DESIGN DÃ‰COR": 90,
+            "SHREE DESIGN DECOR": 90,
+            "SIDH GRANITES PVT. LTD.": 85,
+            "VITA MODERNA": 85,
+            "KITCHEN STUDIO": 85,
+            "BEAUVUE STILEDIVITA PRIVATE LIMITED": 85,
+            "EURO MUMBAI": 80,
+            "KKD STUDIO": 80
+        }
+        
+        # Check for known vendors first
+        text_upper = combined_text.upper()
+        for vendor, confidence in known_vendors.items():
+            if vendor.upper() in text_upper:
+                if confidence > vendor_info["confidence"]:
+                    vendor_info["name"] = vendor
+                    vendor_info["confidence"] = confidence
+                    vendor_info["source"] = "Known vendor match"
+        
+        # If no known vendor found, use pattern matching
+        if vendor_info["confidence"] < 80:
+            for pattern in vendor_patterns:
+                matches = re.finditer(pattern, combined_text, re.IGNORECASE | re.MULTILINE)
+                for match in matches:
+                    candidate = match.group(1).strip()
+                    
+                    # Clean and validate candidate
+                    candidate = re.sub(r'[^\w\s&.,-]', '', candidate).strip()
+                    
+                    # Skip invalid candidates
+                    if len(candidate) < 3 or len(candidate) > 50:
+                        continue
+                    if candidate.lower() in ['to', 'from', 'date', 'phone', 'email', 'address']:
+                        continue
+                    
+                    # Calculate confidence based on various factors
+                    confidence = 60
+                    
+                    # Bonus for certain keywords
+                    if any(word in candidate.lower() for word in ['studio', 'design', 'associate', 'pvt', 'ltd']):
+                        confidence += 20
+                    
+                    # Bonus for proper capitalization
+                    if candidate[0].isupper():
+                        confidence += 10
+                    
+                    # Bonus for length
+                    if 10 <= len(candidate) <= 30:
+                        confidence += 10
+                    
+                    if confidence > vendor_info["confidence"]:
+                        vendor_info["name"] = candidate
+                        vendor_info["confidence"] = confidence
+                        vendor_info["source"] = f"Pattern: {pattern[:30]}..."
+        
+        return vendor_info
 
-
+    def extract_gst_number(self, text, image_texts=None):
+        """Extract GST number from text and images"""
+        all_texts = [text]
+        if image_texts:
+            all_texts.extend(image_texts)
+        
+        combined_text = " ".join(all_texts)
+        
+        # GST number patterns (15 characters)
+        gst_patterns = [
+            r'GST\s*(?:NO\.?|NUMBER)?\s*:?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+            r'GSTIN\s*:?\s*([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+            r'([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}[Z]{1}[0-9A-Z]{1})',
+        ]
+        
+        for pattern in gst_patterns:
+            matches = re.findall(pattern, combined_text, re.IGNORECASE)
+            if matches:
+                return matches[0]
+        
+        return ""
 
     def extract_vendor_details(self, text, image_texts=None):
         """Extract vendor details from text using enhanced patterns"""
@@ -157,8 +383,48 @@ class PDFProcessor:
 
     def valid_data_row(self, row):
         """Check if row has valid data"""
-        non_empty = sum(1 for cell in row if cell and str(cell).strip())
-        return non_empty >= 2
+        if not row:
+            return False
+            
+        # Count non-empty cells
+        non_empty = sum(1 for cell in row if str(cell).strip())
+        
+        # At least 2 non-empty cells for a valid row
+        if non_empty < 2:
+            return False
+            
+        # Check if it's likely a header row that slipped through
+        text_content = ' '.join(str(cell) for cell in row).lower()
+        if any(word in text_content for word in ['total', 'subtotal', 'grand total', 'amount']):
+            # Could be a summary row, check if it has numeric data
+            has_numbers = any(re.search(r'\d+', str(cell)) for cell in row)
+            return has_numbers
+            
+        return True
+
+    def remove_empty_columns(self, header, data_rows):
+        """Remove completely empty columns"""
+        if not data_rows:
+            return header, data_rows
+            
+        to_remove = []
+        for col_idx in range(len(header)):
+            all_empty = True
+            for row in data_rows:
+                if col_idx < len(row) and str(row[col_idx]).strip():
+                    all_empty = False
+                    break
+            if all_empty:
+                to_remove.append(col_idx)
+        
+        # Build new header and cleaned rows
+        new_header = [col for idx, col in enumerate(header) if idx not in to_remove]
+        new_data_rows = []
+        for row in data_rows:
+            new_row = [cell for idx, cell in enumerate(row) if idx not in to_remove]
+            new_data_rows.append(new_row)
+            
+        return new_header, new_data_rows
 
     def extract_tables_with_pdfplumber_enhanced(self, file_path_or_content):
         """Enhanced table extraction with better handling"""
@@ -197,32 +463,46 @@ class PDFProcessor:
                     if not table or len(table) < 2:
                         continue
                     
-                    # Find header row
-                    header_row = None
-                    header_row_idx = 0
+                    max_cols = max(len(r) for r in table)
+                    if max_cols < 2:
+                        continue
                     
-                    for i, row in enumerate(table[:3]):  # Check first 3 rows
-                        cleaned_row = [self.clean_header_cell(cell) for cell in row]
-                        if any(header in cleaned_row for header in self.COMMON_HEADERS):
-                            header_row = cleaned_row
-                            header_row_idx = i
-                            break
+                    # Clean and process the table
+                    processed_table = []
+                    for row in table:
+                        cleaned_row = []
+                        for cell in row:
+                            if cell is None:
+                                cleaned_row.append("")
+                            else:
+                                # Clean cell content
+                                cell_str = str(cell).strip()
+                                # Remove excessive whitespace but preserve structure
+                                cell_str = re.sub(r'\s+', ' ', cell_str)
+                                cleaned_row.append(cell_str)
+                        processed_table.append(self.pad_row(cleaned_row, max_cols))
                     
-                    if not header_row:
-                        header_row = [self.clean_header_cell(cell) for cell in table[0]]
-                        header_row_idx = 0
+                    if len(processed_table) < 2:
+                        continue
                     
-                    # Clean header
-                    final_header = []
-                    for i, cell in enumerate(header_row):
-                        if cell and cell.strip():
-                            final_header.append(cell)
-                        else:
-                            final_header.append(f"column_{i+1}")
+                    # Find header row - look for row with most likely headers
+                    header_scores = []
+                    for idx, row in enumerate(processed_table[:3]):  # Check first 3 rows
+                        score = sum(1 for cell in row if self.is_likely_header(cell))
+                        header_scores.append((idx, score))
                     
-                    # Extract data rows
+                    # Select row with highest header score, or use first row as fallback
+                    header_scores.sort(key=lambda x: x[1], reverse=True)
+                    header_row_idx = header_scores[0][0] if header_scores[0][1] > 0 else 0
+                    
+                    # Extract header and data
+                    fallback_header = [f"col{i+1}" for i in range(max_cols)]
+                    header_candidate = processed_table[header_row_idx]
+                    final_header = self.promote_header_if_possible(header_candidate, fallback_header)
+                    
+                    # Get data rows (skip header and any rows above it)
                     data_rows = []
-                    for row in table[header_row_idx + 1:]:
+                    for row in processed_table[header_row_idx + 1:]:
                         padded_row = self.pad_row(row, len(final_header))
                         if self.valid_data_row(padded_row):
                             data_rows.append(padded_row)
@@ -238,29 +518,53 @@ class PDFProcessor:
         return tables_raw
 
     def merge_tables_by_col_count(self, tables_raw):
-        """Merge tables with similar column counts"""
+        """Enhanced table merging logic"""
         if not tables_raw:
-            return []
-        
-        # Group by column count
-        col_groups = defaultdict(list)
-        for table in tables_raw:
-            col_groups[table["col_count"]].append(table)
-        
-        # Find the group with most tables or highest column count
-        best_group = max(col_groups.values(), key=lambda x: (len(x), x[0]["col_count"]))
-        
-        if len(best_group) == 1:
-            return best_group[0]["data_rows"], best_group[0]["header"]
-        
-        # Merge tables in the best group
-        merged_header = best_group[0]["header"]
-        merged_data = []
-        
-        for table in best_group:
-            merged_data.extend(table["data_rows"])
-        
-        return merged_data, merged_header
+            return {}
+            
+        # Group by similar column count (allow some flexibility)
+        groups = defaultdict(list)
+        for tbl in tables_raw:
+            col_count = tbl["col_count"]
+            # Find if there's a similar column count group
+            matched = False
+            for existing_count in groups.keys():
+                if abs(existing_count - col_count) <= 1:  # Allow ±1 column difference
+                    groups[existing_count].append(tbl)
+                    matched = True
+                    break
+            if not matched:
+                groups[col_count].append(tbl)
+
+        merged_tables = {}
+        for col_count, tbls in groups.items():
+            if not tbls:
+                continue
+                
+            # Use the header from the table with most columns
+            best_table = max(tbls, key=lambda x: len(x["header"]))
+            header = best_table["header"]
+            
+            merged_rows = []
+            for tbl in tbls:
+                for row in tbl["data_rows"]:
+                    # Pad or trim row to match header length
+                    padded_row = self.pad_row(row, len(header))
+                    merged_rows.append(padded_row)
+                    
+            pages = sorted(set(tbl["page"] for tbl in tbls))
+            
+            # Remove empty columns
+            clean_header, clean_data_rows = self.remove_empty_columns(header, merged_rows)
+            
+            if clean_header and clean_data_rows:  # Only include if we have both
+                merged_tables[len(clean_header)] = {
+                    "header": clean_header,
+                    "data_rows": clean_data_rows,
+                    "pages": pages,
+                    "source_tables": [(tbl["page"], tbl["table_index"]) for tbl in tbls]
+                }
+        return merged_tables
 
     def process_pdf_enhanced(self, file_path_or_content):
         """Enhanced PDF processing combining both approaches"""
@@ -276,13 +580,18 @@ class PDFProcessor:
                 return pd.DataFrame(), vendor_details
             
             # Merge and process tables
-            merged_tables, merged_header = self.merge_tables_by_col_count(tables_raw)
+            merged_tables = self.merge_tables_by_col_count(tables_raw)
             
             if not merged_tables:
                 return pd.DataFrame(), vendor_details
             
+            # Get the best table (most columns or most data)
+            best_table_key = max(merged_tables.keys(), 
+                                key=lambda k: len(merged_tables[k]["data_rows"]))
+            best_table = merged_tables[best_table_key]
+            
             # Create DataFrame
-            df = pd.DataFrame(merged_tables, columns=merged_header)
+            df = pd.DataFrame(best_table["data_rows"], columns=best_table["header"])
             df = df.dropna(how='all').reset_index(drop=True)
             
             # Apply header mapping
@@ -333,10 +642,18 @@ class PDFProcessor:
                     df = pd.DataFrame(table_info["data_rows"], columns=table_info["header"])
                     df = df.dropna(how='all').reset_index(drop=True)
                     
+                    # Apply header mapping
+                    mapped_columns = {}
+                    for col in df.columns:
+                        clean_col = self.clean_header_cell(col)
+                        if clean_col in self.HEADER_MAP:
+                            mapped_columns[col] = self.HEADER_MAP[clean_col]
+                    
+                    if mapped_columns:
+                        df = df.rename(columns=mapped_columns)
+                    
                     processed_tables.append({
                         "page": table_info["page"],
-                        # "table_index": table_info["table_index"],
-                        # "dataframe": df,
                         "data": df.to_dict('records')
                     })
             
