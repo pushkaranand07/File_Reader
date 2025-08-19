@@ -12,6 +12,7 @@ import json
 import requests
 from urllib.parse import urlparse
 from openpyxl.utils import get_column_letter
+from openpyxl.drawing.image import Image as OpenpyxlImage
 from openpyxl.drawing.spreadsheet_drawing import OneCellAnchor, TwoCellAnchor
 from datetime import datetime, date
 
@@ -36,46 +37,66 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
     Enhanced function to detect proper headers in Excel file
     """
     try:
+        # Load workbook to analyze structure
         wb = load_workbook(io.BytesIO(content), data_only=True)
+        
+        # Use specified sheet or active sheet
         if sheet_name and sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
             print(f"Analyzing headers in sheet: {sheet_name}")
         else:
             ws = wb.active
             print(f"Analyzing headers in active sheet: {ws.title}")
+        
+        # Get all rows with data
         data_rows = []
         for row in ws.iter_rows(values_only=True, max_row=20):  # Check first 20 rows
             if any(cell for cell in row if cell is not None and str(cell).strip()):
                 data_rows.append([str(cell).strip() if cell is not None else "" for cell in row])
+        
         if not data_rows:
             return None, 0
+        
+        # Look for header row patterns
         header_patterns = [
-            r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^name', r'^item',
-            r'^product', r'^description', r'^qty', r'^quantity', r'^price',
+            r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^name', r'^item', 
+            r'^product', r'^description', r'^qty', r'^quantity', r'^price', 
             r'^rate', r'^amount', r'^total', r'^email', r'^phone', r'^address',
-            r'^#', r'^no\.?'
+            r'^#', r'^no\.?'  # ADDED PATTERN FOR "#"
         ]
+        
         best_header_row = 0
         best_score = 0
+        
         for row_idx, row in enumerate(data_rows):
             score = 0
             non_empty_cells = 0
+            
             for cell in row:
                 if cell and len(cell) > 0:
                     non_empty_cells += 1
                     cell_lower = cell.lower().strip()
+                    
+                    # Check if cell matches header patterns
                     for pattern in header_patterns:
                         if re.match(pattern, cell_lower):
                             score += 2
                             break
-                    if len(cell) < 50 and not cell.isdigit():
+                    
+                    # Additional scoring for common header characteristics
+                    if len(cell) < 50 and not cell.isdigit():  # Headers are usually short and not numbers
                         score += 1
+            
+            # Bonus for having multiple non-empty cells
             if non_empty_cells >= 3:
                 score += non_empty_cells
+            
             if score > best_score and non_empty_cells >= 2:
                 best_score = score
                 best_header_row = row_idx
+        
         return data_rows[best_header_row] if best_score > 0 else None, best_header_row
+        
     except Exception as e:
         print(f"Error detecting headers: {e}")
         return None, 0
@@ -86,21 +107,30 @@ def clean_column_names(headers):
     """
     cleaned_headers = []
     seen_names = set()
+    
     for i, header in enumerate(headers):
         if header is None or str(header).strip() == "":
-            clean_name = "serial number" if i == 0 else f"Column_{i+1}"
+            if i == 0:  # First column is typically serial number
+                clean_name = "serial number"
+            else:
+                clean_name = f"Column_{i+1}"
         else:
+            # Clean the header name
             clean_name = str(header).strip()
-            clean_name = re.sub(r'[\[\]{}()<>\?\/\\|~`]', '', clean_name)
-            clean_name = re.sub(r'\s+', '_', clean_name)
-            clean_name = clean_name.title()
-        original_name = clean_name
-        counter = 1
-        while clean_name in seen_names:
-            clean_name = f"{original_name}_{counter}"
-            counter += 1
+            clean_name = re.sub(r'[\[\]{}()<>?\/\\|~`]', '', clean_name)  
+            clean_name = re.sub(r'\s+', '_', clean_name)  # Replace spaces with underscores
+            clean_name = clean_name.title()  # Capitalize
+            
+            # Handle duplicates
+            original_name = clean_name
+            counter = 1
+            while clean_name in seen_names:
+                clean_name = f"{original_name}_{counter}"
+                counter += 1
+        
         seen_names.add(clean_name)
         cleaned_headers.append(clean_name)
+    
     return cleaned_headers
 
 def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[str]]:
@@ -108,42 +138,91 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
     Map column names to standard names based on common patterns
     Returns: (mapping_dict, unmapped_columns)
     """
+    # Define common patterns for standard column names
     patterns = {
-        r's\.?no\.?|sr\.?no\.?|sr|serial|id|#|no\.?': 'serial_number',
-        r'name|item|product|description|description_&_specification|title': 'name',
-        r'qty|quantity|amount|count|number|estimated_total': 'quantity',
-        r'price|rate|cost|unit_price|unit_rate': 'price',
-        r'total|amount|sum|value': 'total',
+        # Serial/ID columns
+        r's\.?no\.?|sr\.?no\.?|Sr|serial|id|#|no\.?': 'serial_number',
+        
+        # Name columns
+        r'name|item|product|description|Description_&_Specification|Description & Specification|title': 'name',
+        
+        # Quantity columns
+        r'qty|quantity|amount|count|number|Estimated_Total|Estimated Total|Estimated_Quantity': 'quantity',
+        
+        # Price/Rate columns
+        r'price|rate|cost|unit_price|unit_rate|Rate_Inr_|Rate \(INR\)|Rate': 'price',
+        
+        # Total/Amount columns
+        r'total|amount|sum|value|Estimated_Total|Estimated Total|Actual_Total': 'total',
+        
+        # Date columns
         r'date|time|created|updated': 'date',
+        
+        # Contact columns
         r'email|phone|mobile|contact|address': 'contact',
-        r'category|type|group|class|division': 'category',
+        
+        # Category/Type columns
+        r'category|type|group|class|division|Sub_-_Trade': 'category',
+        
+        # Status columns
         r'status|state|condition|stage': 'status',
+        
+        # Notes/Remarks columns
         r'notes|remarks|comments|description|details': 'notes',
-        r'location|place|area|zone|floor|room': 'location',
-        r'unit|uom|measurement|size|dimension': 'unit'
+        
+        # Location columns
+        r'location|place|area|zone|floor|room|Floor|Zone': 'location',
+        
+        # Unit columns
+        r'unit|uom|measurement|size|dimension|Unit': 'unit',
+        
+        # Area/Measurement columns
+        r'area|Area|Estimated_Area|Estimated Area': 'area'
     }
+    
     mapping = {}
     unmapped = []
+    
     for col in columns:
         col_lower = col.lower().strip()
         mapped = False
+        
+        print(f"Processing column: '{col}' (lowercase: '{col_lower}')")
+        
+        # Try to match against patterns
         for pattern, standard_name in patterns.items():
-            if re.search(pattern, col_lower):
+            # Check both lowercase and original case
+            lower_match = re.search(pattern, col_lower)
+            original_match = re.search(pattern, col)
+            
+            print(f"  Pattern '{pattern}' -> '{standard_name}': lower_match={lower_match}, original_match={original_match}")
+            
+            if lower_match or original_match:
                 mapping[col] = standard_name
                 mapped = True
+                print(f"  Mapped '{col}' -> '{standard_name}'")
                 break
+        
+        # If no pattern match, keep original name
         if not mapped:
             unmapped.append(col)
-            mapping[col] = col
+            mapping[col] = col  # Keep original name as standard name
+            print(f"  No mapping found for '{col}', keeping original name")
+    
     return mapping, unmapped
 
 def extract_images_from_excel(content: bytes) -> List[Dict]:
+    """
+    Extract images from Excel file and return as base64 encoded strings
+    """
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
         ws = wb.active
         images = []
+        
         for img in ws._images:
             try:
+                # Get image position
                 if isinstance(img.anchor, OneCellAnchor):
                     col = img.anchor._from.col
                     row = img.anchor._from.row
@@ -152,50 +231,77 @@ def extract_images_from_excel(content: bytes) -> List[Dict]:
                     row = img.anchor._from.row
                 else:
                     continue
+                    
+                # Get image data
                 image_data = img._data()
                 base64_data = base64.b64encode(image_data).decode('utf-8')
-                img_format = 'png'
+                
+                # Determine image format
+                img_format = 'png'  # Default to PNG
                 if image_data.startswith(b'\xff\xd8'):
                     img_format = 'jpeg'
                 elif image_data.startswith(b'GIF8'):
                     img_format = 'gif'
+                    
                 images.append({
-                    "row": row + 1,
-                    "column": get_column_letter(col + 1),
+                    "row": row + 1,  # Convert to 1-indexed
+                    "column": get_column_letter(col + 1),  # Convert to letter
                     "base64_data": base64_data,
                     "format": img_format
                 })
             except Exception as img_e:
                 print(f"Error processing image: {img_e}")
                 continue
+            
         return images
     except Exception as e:
         print(f"Error extracting images: {e}")
         return []
 
 def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
+    """
+    Extract trade names from merged cells and description text in all sheets/tabs of Excel file
+    """
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
         trade_names = []
+        
+        # First, get the actual column headers from the file to avoid excluding valid trade names
         detected_headers, _ = detect_excel_headers(content)
         column_headers = set()
         if detected_headers:
             column_headers = {str(header).lower().strip() for header in detected_headers if header}
+        
+        # Define patterns for trade names that might appear in descriptions
         trade_name_patterns = [
             r'\b[A-Z][a-zA-Z\s&]+(?:Systems?|Works?|Services?|Solutions?|Products?|Materials?)\b',
             r'\b[A-Z][a-zA-Z\s]+(?:Coving|Waterproofing|Plumbing|Electrical|HVAC|Painting|Flooring)\b',
             r'\b[A-Z][a-zA-Z0-9\s]+(?:MasterEmaco|MasterSeal|MBCC|BASF|Sika|Mapei|Fosroc)\b',
             r'\b[A-Z][a-zA-Z\s]+(?:Repair|Mortar|Membrane|Coating|Adhesive|Sealant)\b',
-            r'\b[A-Z][a-zA-Z\s]+(?:of\s+[a-zA-Z\s]+)\b'
+            r'\b[A-Z][a-zA-Z\s]+(?:of\s+[a-zA-Z\s]+)\b'  # Patterns like "Waterproofing of open balcony"
         ]
+        
+        # Scan through all sheets/tabs
         for sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
             print(f"Scanning sheet: {sheet_name}")
+            
+            # Method 1: Scan through all merged cells to find trade names
             for merged_range in ws.merged_cells.ranges:
+                # Get the merged cell value
                 cell_value = ws.cell(merged_range.min_row, merged_range.min_col).value
+                
                 if cell_value and isinstance(cell_value, str):
+                    # Clean and validate the trade name
                     trade_name = str(cell_value).strip()
-                    if (len(trade_name) > 3 and len(trade_name) < 100 and not trade_name.isdigit() and trade_name.lower() not in column_headers):
+                    
+                    # Check if it looks like a trade name (not empty, not too short, not too long)
+                    if (len(trade_name) > 3 and 
+                        len(trade_name) < 100 and 
+                        not trade_name.isdigit() and
+                        # Only exclude if it's actually a column header in this file
+                        trade_name.lower() not in column_headers):
+                        
                         trade_names.append({
                             "trade_name": trade_name,
                             "sheet_name": sheet_name,
@@ -205,27 +311,48 @@ def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
                             "end_col": merged_range.max_col,
                             "source": "merged_cell"
                         })
-                        print(f"Found trade name '{trade_name}' in merged cell in sheet '{sheet_name}'")
+                        print(f"Found trade name '{trade_name}' in merged cell in sheet '{sheet_name}' at rows {merged_range.min_row}-{merged_range.max_row}")
+            
+            # Method 2: Scan description columns for embedded trade names
+            # Look for columns that might contain descriptions (usually 4th column or columns with "description" in header)
             description_columns = []
-            for col in range(1, min(10, ws.max_column + 1)):
+            
+            # Check first few rows to identify description columns
+            for col in range(1, min(10, ws.max_col + 1)):
+                # Check if this column contains long text (descriptions)
                 long_text_count = 0
                 for row in range(1, min(21, ws.max_row + 1)):
                     cell_value = ws.cell(row, col).value
                     if cell_value and isinstance(cell_value, str) and len(str(cell_value)) > 50:
                         long_text_count += 1
+                
+                # If more than 50% of cells in this column have long text, it's likely a description column
                 if long_text_count > 10:
                     description_columns.append(col)
                     print(f"Identified column {col} as description column in sheet '{sheet_name}'")
+            
+            # Scan description columns for trade names
             for col in description_columns:
-                for row in range(1, min(101, ws.max_row + 1)):
+                for row in range(1, min(101, ws.max_row + 1)):  # Scan first 100 rows
                     cell_value = ws.cell(row, col).value
+                    
                     if cell_value and isinstance(cell_value, str):
                         description_text = str(cell_value)
+                        
+                        # Look for trade name patterns in the description
                         for pattern in trade_name_patterns:
                             matches = re.finditer(pattern, description_text)
                             for match in matches:
                                 trade_name = match.group().strip()
-                                if (len(trade_name) > 5 and len(trade_name) < 100 and not trade_name.isdigit() and trade_name.lower() not in column_headers and not any(t['trade_name'] == trade_name for t in trade_names)):
+                                
+                                # Validate the trade name
+                                if (len(trade_name) > 5 and 
+                                    len(trade_name) < 100 and 
+                                    not trade_name.isdigit() and
+                                    trade_name.lower() not in column_headers and
+                                    # Check if it's not already found
+                                    not any(t['trade_name'] == trade_name for t in trade_names)):
+                                    
                                     trade_names.append({
                                         "trade_name": trade_name,
                                         "sheet_name": sheet_name,
@@ -237,6 +364,7 @@ def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
                                         "context": description_text[:100] + "..." if len(description_text) > 100 else description_text
                                     })
                                     print(f"Found trade name '{trade_name}' in description text in sheet '{sheet_name}' at row {row}, col {col}")
+        
         print(f"Total trade names found across all sheets: {len(trade_names)}")
         return trade_names
     except Exception as e:
@@ -244,18 +372,34 @@ def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
         return []
 
 def extract_trade_names_from_name_column(df, trade_names):
+    """
+    Extract trade names from the 'name' column and add them to the existing trade names list
+    """
     try:
+        # Check if 'name' column exists
         name_columns = [col for col in df.columns if 'name' in col.lower()]
+        
         if not name_columns:
             print("No 'name' column found in DataFrame")
             return trade_names
+        
         print(f"Found name columns: {name_columns}")
+        
         for name_col in name_columns:
+            # Get unique values from the name column
             unique_names = df[name_col].dropna().unique()
+            
             for name_value in unique_names:
                 if name_value and isinstance(name_value, str):
                     name_str = str(name_value).strip()
-                    if (len(name_str) > 3 and len(name_str) < 100 and not name_str.isdigit() and not any(t['trade_name'] == name_str for t in trade_names)):
+                    
+                    # Check if it looks like a trade name
+                    if (len(name_str) > 3 and 
+                        len(name_str) < 100 and 
+                        not name_str.isdigit() and
+                        # Check if it's not already in trade names
+                        not any(t['trade_name'] == name_str for t in trade_names)):
+                        
                         trade_names.append({
                             "trade_name": name_str,
                             "sheet_name": "current_sheet",
@@ -267,126 +411,236 @@ def extract_trade_names_from_name_column(df, trade_names):
                             "column_name": name_col
                         })
                         print(f"Found trade name '{name_str}' in name column '{name_col}'")
+        
         return trade_names
     except Exception as e:
         print(f"Error extracting trade names from name column: {e}")
         return trade_names
 
 def read_excel_with_trade_names(content, sheet_name: Optional[str] = None):
+    """
+    Read Excel file with trade names and data
+    """
     try:
+        # Extract trade names from all sheets first
         trade_names = extract_trade_names_from_excel(content)
         print(f"Found trade names from merged cells and descriptions: {[t['trade_name'] for t in trade_names]}")
+        
+        # Read the Excel file from the specified sheet
         df = read_excel_with_proper_headers(content, sheet_name)
+        
         if df.empty:
             return df, trade_names
+        
+        # Extract additional trade names from name columns
         trade_names = extract_trade_names_from_name_column(df, trade_names)
         print(f"Total trade names after name column extraction: {[t['trade_name'] for t in trade_names]}")
+        
+        # Add trade name column to DataFrame
         df['trade_name'] = None
+        
+        # Get the detected header row index for proper offset calculation
         detected_headers, header_row_idx = detect_excel_headers(content, sheet_name)
+        
+        # Assign trade names to rows based on their position
         for trade in trade_names:
+            # Calculate the correct row indices for DataFrame
+            # Excel rows are 1-indexed, DataFrame is 0-indexed
+            # We need to account for the header row offset
             start_idx = max(0, trade['start_row'] - header_row_idx - 1)
             end_idx = trade['end_row'] - header_row_idx - 1
+            
             print(f"Trade '{trade['trade_name']}' at Excel rows {trade['start_row']}-{trade['end_row']}, header_row_idx={header_row_idx}, DataFrame rows would be {start_idx}-{end_idx}")
+            
+            # Handle different scenarios:
+            # 1. If trade name is in header row (start_row <= header_row_idx), assign to all data rows
             if trade['start_row'] <= header_row_idx + 1:
+                # Trade name is in or before header row, assign to all data rows
                 df['trade_name'] = trade['trade_name']
                 print(f"Trade name '{trade['trade_name']}' is in header area, assigned to ALL rows (0-{len(df)-1})")
+            # 2. If trade name is in data rows, assign to specific range
             elif start_idx < len(df) and end_idx < len(df) and start_idx <= end_idx:
+                # Use loc to assign trade name to the range of rows
                 df.loc[start_idx:end_idx, 'trade_name'] = trade['trade_name']
                 print(f"Assigned trade name '{trade['trade_name']}' to rows {start_idx}-{end_idx}")
             else:
                 print(f"Warning: Trade name '{trade['trade_name']}' at Excel rows {trade['start_row']}-{trade['end_row']} could not be assigned to DataFrame rows {start_idx}-{end_idx} (DataFrame has {len(df)} rows)")
+        
+        # Verify trade names were assigned
         trade_name_counts = df['trade_name'].value_counts()
         print(f"Trade name distribution in DataFrame: {trade_name_counts.to_dict()}")
+        
+        # Fallback: If no trade names were assigned to any rows, assign the first trade name to all rows
         if trade_names and df['trade_name'].isna().all():
             print(f"No trade names were assigned to any rows. Assigning first trade name '{trade_names[0]['trade_name']}' to all rows as fallback.")
             df['trade_name'] = trade_names[0]['trade_name']
+        
         return df, trade_names
+        
     except Exception as e:
         print(f"Error reading Excel with trade names: {e}")
+        # Fallback to normal reading
         df = read_excel_with_proper_headers(content, sheet_name)
         return df, []
 
 def read_excel_with_proper_headers(content, sheet_name: Optional[str] = None):
+    """
+    Read Excel file with enhanced header detection
+    """
     try:
+        # Step 1: Detect header row
         detected_headers, header_row_idx = detect_excel_headers(content, sheet_name)
+        
         if detected_headers:
             print(f"Detected headers at row {header_row_idx}: {detected_headers}")
-            df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=header_row_idx, sheet_name=sheet_name)
+            
+            # Step 2: Read Excel starting from the detected header row
+            df = pd.read_excel(
+                io.BytesIO(content), 
+                engine='openpyxl',
+                header=header_row_idx,  # Use detected header row
+                skiprows=None,
+                sheet_name=sheet_name
+            )
+            
+            # Handle case where sheet_name doesn't exist (returns dict)
             if isinstance(df, dict):
+                print(f"Sheet '{sheet_name}' not found. Available sheets: {list(df.keys())}")
+                # Use the first available sheet
                 first_sheet = list(df.keys())[0]
                 df = df[first_sheet]
                 print(f"Using sheet: {first_sheet}")
-            if any('Unnamed' in str(col) for col in df.columns):
-                if len(detected_headers) >= len(df.columns):
-                    df.columns = detected_headers[:len(df.columns)]
-                else:
-                    extended_headers = detected_headers + [f"Column_{i}" for i in range(len(detected_headers) + 1, len(df.columns) + 1)]
-                    df.columns = extended_headers[:len(df.columns)]
-            df.columns = clean_column_names(df.columns)
-            df = df.dropna(how='all').reset_index(drop=True)
-            print(f"Final columns: {list(df.columns)}")
-            return df
+            
+            # Step 3: Clean column names
+            if not df.empty:
+                # If we still have unnamed columns, use our detected headers
+                if any('Unnamed' in str(col) for col in df.columns):
+                    # Ensure we have the right number of columns
+                    if len(detected_headers) >= len(df.columns):
+                        df.columns = detected_headers[:len(df.columns)]
+                    else:
+                        # Extend detected headers if needed
+                        extended_headers = detected_headers + [f"Column_{i}" for i in range(len(detected_headers) + 1, len(df.columns) + 1)]
+                        df.columns = extended_headers[:len(df.columns)]
+                
+                # Clean the column names
+                df.columns = clean_column_names(df.columns)
+                
+                # Remove completely empty rows
+                df = df.dropna(how='all')
+                
+                # Reset index
+                df = df.reset_index(drop=True)
+                
+                print(f"Final columns: {list(df.columns)}")
+                return df
+        
+        # Fallback: Try different header strategies
         print("Using fallback header detection...")
+        
+        # Try reading without header first to analyze data
         df_no_header = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=None, sheet_name=sheet_name)
+        
+        # Handle case where sheet_name doesn't exist (returns dict)
         if isinstance(df_no_header, dict):
+            print(f"Sheet '{sheet_name}' not found in fallback. Available sheets: {list(df_no_header.keys())}")
+            # Use the first available sheet
             first_sheet = list(df_no_header.keys())[0]
             df_no_header = df_no_header[first_sheet]
             print(f"Using sheet: {first_sheet}")
+        
         if df_no_header.empty:
             return df_no_header
+        
+        # Look for the best row to use as headers
         for row_idx in range(min(5, len(df_no_header))):
             potential_headers = df_no_header.iloc[row_idx].tolist()
-            text_count = sum(1 for cell in potential_headers if cell is not None and isinstance(cell, str) and len(str(cell).strip()) > 0 and not str(cell).isdigit())
-            if text_count >= len(potential_headers) * 0.6:
+            
+            # Check if this row looks like headers
+            text_count = sum(1 for cell in potential_headers 
+                           if cell is not None and isinstance(cell, str) and len(str(cell).strip()) > 0 and not str(cell).isdigit())
+            
+            if text_count >= len(potential_headers) * 0.6:  # At least 60% text cells
+                # Use this row as headers
                 df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=row_idx, sheet_name=sheet_name)
+                
+                # Handle case where sheet_name doesn't exist (returns dict)
                 if isinstance(df, dict):
                     first_sheet = list(df.keys())[0]
                     df = df[first_sheet]
+                
                 df.columns = clean_column_names(df.columns)
                 df = df.dropna(how='all').reset_index(drop=True)
                 print(f"Used row {row_idx} as headers: {list(df.columns)}")
                 return df
+        
+        # Final fallback: create default column names
         df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=0, sheet_name=sheet_name)
+        
+        # Handle case where sheet_name doesn't exist (returns dict)
         if isinstance(df, dict):
             first_sheet = list(df.keys())[0]
             df = df[first_sheet]
+        
         df.columns = [f"Column_{i+1}" for i in range(len(df.columns))]
         df = df.dropna(how='all').reset_index(drop=True)
         print(f"Used default column names: {list(df.columns)}")
         return df
+        
     except Exception as e:
         print(f"Error in enhanced Excel reading: {e}")
+        # Ultimate fallback
         try:
             df = pd.read_excel(io.BytesIO(content), engine='openpyxl', sheet_name=sheet_name)
+            
+            # Handle case where sheet_name doesn't exist (returns dict)
             if isinstance(df, dict):
+                print(f"Sheet '{sheet_name}' not found in ultimate fallback. Available sheets: {list(df.keys())}")
                 first_sheet = list(df.keys())[0]
                 df = df[first_sheet]
-            print(f"Using sheet: {first_sheet}")
+                print(f"Using sheet: {first_sheet}")
+            
             return df
         except Exception as fallback_error:
             print(f"Ultimate fallback also failed: {fallback_error}")
+            # Return empty DataFrame
             return pd.DataFrame()
 
 def download_file_from_url(url: str) -> tuple[bytes, str]:
+    """
+    Download file from URL and return content and filename
+    """
     try:
+        # Validate URL
         parsed_url = urlparse(url)
         if not parsed_url.scheme or not parsed_url.netloc:
             raise ValueError("Invalid URL format")
+        
+        # Download file
         response = requests.get(url, timeout=30, stream=True)
         response.raise_for_status()
+        
+        # Get filename from URL or Content-Disposition header
         filename = None
         if 'content-disposition' in response.headers:
             content_disposition = response.headers['content-disposition']
             if 'filename=' in content_disposition:
                 filename = content_disposition.split('filename=')[1].strip('"')
+        
         if not filename:
+            # Extract filename from URL
             filename = parsed_url.path.split('/')[-1]
-        if not filename or '.' not in filename:
-            filename = "downloaded_file.xlsx"
+            if not filename or '.' not in filename:
+                filename = "downloaded_file.xlsx"
+        
+        # Read content
         content = response.content
+        
         if not content:
             raise ValueError("Downloaded file is empty")
+        
         return content, filename
+        
     except requests.exceptions.RequestException as e:
         raise HTTPException(
             status_code=400,
@@ -399,97 +653,150 @@ def download_file_from_url(url: str) -> tuple[bytes, str]:
         )
 
 def process_excel_content(content: bytes, filename: str, vendor_name: str, columns_to_include: Optional[List[str]] = None, sheet_name: Optional[str] = None):
+    """
+    Process Excel content and return structured data
+    """
     try:
+        # Validate file extension
         if not filename.lower().endswith(('.xlsx', '.xls')):
             raise HTTPException(
                 status_code=400,
                 detail="Only Excel files (.xlsx, .xls) are allowed"
             )
+
+        # Validate file content
         if not content:
             raise HTTPException(
                 status_code=400,
                 detail="File is empty"
             )
+
+        # Enhanced Excel reading with proper header detection
         try:
             print(f"Processing Excel file: {filename}")
             df, trade_names = read_excel_with_trade_names(content, sheet_name)
+            
             if df.empty:
                 raise HTTPException(
                     status_code=400,
                     detail="No data found in Excel file"
                 )
+                
         except Exception as e:
             print(f"Enhanced reading failed, trying fallback: {e}")
+            # Fallback to original method
             try:
                 df = pd.read_excel(io.BytesIO(content), engine='openpyxl', sheet_name=sheet_name)
+                
+                # Handle case where sheet_name doesn't exist (returns dict)
                 if isinstance(df, dict):
+                    print(f"Sheet '{sheet_name}' not found in fallback. Available sheets: {list(df.keys())}")
                     first_sheet = list(df.keys())[0]
                     df = df[first_sheet]
+                    print(f"Using sheet: {first_sheet}")
+                
                 trade_names = []
             except Exception:
                 try:
                     df = pd.read_excel(io.BytesIO(content), engine='xlrd', sheet_name=sheet_name)
+                    
+                    # Handle case where sheet_name doesn't exist (returns dict)
                     if isinstance(df, dict):
+                        print(f"Sheet '{sheet_name}' not found in xlrd fallback. Available sheets: {list(df.keys())}")
                         first_sheet = list(df.keys())[0]
                         df = df[first_sheet]
+                        print(f"Using sheet: {first_sheet}")
+                    
                     trade_names = []
                 except Exception as fallback_error:
                     raise HTTPException(
                         status_code=400,
                         detail=f"Failed to read Excel file: {str(fallback_error)}"
                     )
+
+        # Always extract images from .xlsx files
         images = []
         if filename.lower().endswith('.xlsx'):
             try:
                 images = extract_images_from_excel(content)
             except Exception as e:
                 print(f"Image extraction failed: {e}")
+
+        # Filter DataFrame to only include specified columns if provided
         if columns_to_include:
+            # Check which columns exist in the DataFrame
             available_columns = df.columns.tolist()
+            
+            # Map available columns to standard names
             column_mapping, unmapped_columns = map_columns_to_standard(available_columns)
+            print(f"Column mapping: {column_mapping}")
+            print(f"Unmapped columns: {unmapped_columns}")
+            
+            # Find matching columns using the mapping system
             matched_columns = []
             missing_columns = []
+            
             for requested_col in columns_to_include:
+                # First, try exact match
                 if requested_col in available_columns:
                     matched_columns.append(requested_col)
                 else:
+                    # Try to find a match using the mapping system
                     found_match = False
                     for actual_col, standard_col in column_mapping.items():
-                        if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                        if standard_col == requested_col:
                             matched_columns.append(actual_col)
                             found_match = True
                             break
+                    
                     if not found_match:
                         missing_columns.append(requested_col)
+            
             if missing_columns:
                 print(f"Warning: The following requested columns were not found in the file: {missing_columns}")
                 print(f"Available columns: {available_columns}")
                 print(f"Available standard mappings: {list(column_mapping.values())}")
+            
             if matched_columns:
+                # Always include trade_name if it exists and wasn't explicitly requested
                 if 'trade_name' in df.columns and 'trade_name' not in matched_columns:
                     matched_columns.append('trade_name')
+                    print(f"Added trade_name column to matched columns: {matched_columns}")
+                
                 df = df[matched_columns]
+                print(f"Filtered to include only columns: {matched_columns}")
+                
+                # Rename columns to standard names if possible
                 rename_mapping = {}
                 for col in matched_columns:
                     standard_name = column_mapping.get(col)
                     if standard_name:
                         rename_mapping[col] = standard_name
+                
                 if rename_mapping:
                     df = df.rename(columns=rename_mapping)
+                    print(f"Renamed columns: {rename_mapping}")
             else:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"None of the requested columns {columns_to_include} were found in the file."
+                    detail=f"None of the requested columns {columns_to_include} were found in the file. Available columns: {available_columns}. Available standard mappings: {list(column_mapping.values())}"
                 )
         else:
+            # If no specific columns requested, ensure trade_name is included if it exists
             if 'trade_name' in df.columns:
                 print(f"Trade name column found and will be included in all_records: {list(df.columns)}")
+
+        # Convert DataFrame to JSON-serializable format
         try:
+            # Convert all records safely
             all_df = df.replace({pd.NaT: None})
-            all_records = json.loads(all_df.to_json(orient='records', date_format='iso'))
+            all_records = json.loads(
+                all_df.to_json(orient='records', date_format='iso')
+            )
             print(f"Successfully converted DataFrame to JSON records. Trade name column present: {'trade_name' in df.columns}")
         except Exception as e:
             print(f"JSON conversion error: {e}")
+            # Manual conversion fallback
             all_records = []
             for _, row in df.iterrows():
                 record = {}
@@ -502,6 +809,8 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                         record[col] = value
                 all_records.append(record)
             print(f"Manual conversion completed. Trade name column present: {'trade_name' in df.columns}")
+
+        # Log the results
         print(f"Successfully processed Excel file:")
         print(f"- Columns: {list(df.columns)}")
         print(f"- Record count: {len(df)}")
@@ -510,14 +819,19 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
         print(f"- Sample record: {all_records[0] if all_records else 'None'}")
         if all_records and 'trade_name' in all_records[0]:
             print(f"- Sample record trade_name: {all_records[0]['trade_name']}")
+        
+        # Final verification: Check if trade names are in all_records
         if all_records:
             records_with_trade_names = sum(1 for record in all_records if 'trade_name' in record and record['trade_name'] is not None)
             print(f"- Records with trade names: {records_with_trade_names}/{len(all_records)}")
-        unique_trade_names_in_records = set()
-        for record in all_records:
-            if 'trade_name' in record and record['trade_name'] is not None:
-                unique_trade_names_in_records.add(record['trade_name'])
-        print(f"- Unique trade names in all_records: {list(unique_trade_names_in_records)}")
+            
+            # Show unique trade names in records
+            unique_trade_names_in_records = set()
+            for record in all_records:
+                if 'trade_name' in record and record['trade_name'] is not None:
+                    unique_trade_names_in_records.add(record['trade_name'])
+            print(f"- Unique trade names in all_records: {list(unique_trade_names_in_records)}")
+        
         return {
             "status": "success",
             "vendor_name": vendor_name,
@@ -529,10 +843,15 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
             "trade_names": trade_names,
             "trade_names_list": [t['trade_name'] for t in trade_names]
         }
+
     except HTTPException as he:
+        # Re-raise our own HTTP exceptions
         raise he
+        
     except Exception as e:
+        # Log the full error for debugging
         print(f"Error processing file: {traceback.format_exc()}")
+        
         raise HTTPException(
             status_code=500,
             detail=f"Internal server error: {str(e)}"
@@ -543,106 +862,142 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
     Process all sheets from Excel content and return structured data for each sheet
     """
     try:
+        print(f"=== Starting process_all_sheets_content ===")
+        print(f"Filename: {filename}")
+        print(f"Columns to include: {columns_to_include}")
+        print(f"Content length: {len(content)} bytes")
+        
+        # Validate file extension
         if not filename.lower().endswith(('.xlsx', '.xls')):
             raise HTTPException(
                 status_code=400,
                 detail="Only Excel files (.xlsx, .xls) are allowed"
             )
+
+        # Validate file content
         if not content:
             raise HTTPException(
                 status_code=400,
                 detail="File is empty"
             )
+
+        # Read all sheets with vendor names
         print(f"Processing all sheets from Excel file: {filename}")
         all_sheets_data = read_all_sheets_with_vendor_names(content)
+        
         if not all_sheets_data:
             raise HTTPException(
                 status_code=400,
                 detail="No data found in any sheet of the Excel file"
             )
+
+        # Extract images from .xlsx files
         images = []
         if filename.lower().endswith('.xlsx'):
             try:
                 images = extract_images_from_excel(content)
             except Exception as e:
                 print(f"Image extraction failed: {e}")
+
+        # Filter columns if specified
         if columns_to_include:
+            print(f"=== COLUMN FILTERING ENABLED ===")
+            print(f"Filtering columns to include: {columns_to_include}")
             for sheet_data in all_sheets_data:
                 df_columns = sheet_data["columns"]
+                print(f"Processing sheet '{sheet_data['sheet_name']}' with columns: {df_columns}")
+                
+                # Map available columns to standard names
                 column_mapping, unmapped_columns = map_columns_to_standard(df_columns)
+                print(f"Column mapping for sheet '{sheet_data['sheet_name']}': {column_mapping}")
+                
+                # Find matching columns using the mapping system
                 matched_columns = []
                 missing_columns = []
+                column_rename_mapping = {}  # Track how to rename columns
+                
                 for requested_col in columns_to_include:
+                    # First, try exact match
                     if requested_col in df_columns:
                         matched_columns.append(requested_col)
+                        # Keep the original name if it matches exactly
+                        column_rename_mapping[requested_col] = requested_col
+                        print(f"Exact match found for '{requested_col}' in sheet '{sheet_data['sheet_name']}'")
                     else:
+                        # Try to find a match using the mapping system
                         found_match = False
+                        print(f"Looking for match for '{requested_col}' in column mapping: {column_mapping}")
+                        
                         for actual_col, standard_col in column_mapping.items():
-                            if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                            print(f"Checking if '{standard_col}' == '{requested_col}' or '{actual_col.lower()}' == '{requested_col.lower()}'")
+                            if standard_col == requested_col:
                                 matched_columns.append(actual_col)
+                                # Rename the actual column to the requested standard name
+                                column_rename_mapping[actual_col] = requested_col
                                 found_match = True
+                                print(f"Found match: '{actual_col}' -> '{requested_col}' (via standard mapping)")
                                 break
+                        
                         if not found_match:
                             missing_columns.append(requested_col)
+                            print(f"Could not find match for '{requested_col}' in sheet '{sheet_data['sheet_name']}'")
+                
                 if missing_columns:
                     print(f"Warning: The following requested columns were not found in sheet '{sheet_data['sheet_name']}': {missing_columns}")
+                
                 if matched_columns:
+                    # Always include trade_name, sheet_name if they exist
                     for required_col in ['trade_name', 'sheet_name']:
                         if required_col in df_columns and required_col not in matched_columns:
                             matched_columns.append(required_col)
+                            # Keep original names for these special columns
+                            column_rename_mapping[required_col] = required_col
+                    
+                    print(f"Final column mapping for sheet '{sheet_data['sheet_name']}': {column_rename_mapping}")
+                    
+                    # Filter records to only include matched columns and rename them
                     filtered_records = []
                     for record in sheet_data["records"]:
-                        filtered_record = {col: record.get(col) for col in matched_columns if col in record}
+                        filtered_record = {}
+                        for col in matched_columns:
+                            if col in record:
+                                # Use the renamed column name
+                                new_col_name = column_rename_mapping.get(col, col)
+                                filtered_record[new_col_name] = record[col]
                         filtered_records.append(filtered_record)
+                    
                     sheet_data["records"] = filtered_records
-                    sheet_data["columns"] = matched_columns
-                    sheet_data["filtered_columns"] = matched_columns
+                    # Update columns list to reflect the renamed columns
+                    renamed_columns = [column_rename_mapping.get(col, col) for col in matched_columns]
+                    sheet_data["columns"] = renamed_columns
+                    sheet_data["filtered_columns"] = renamed_columns
                     sheet_data["missing_columns"] = missing_columns
+                    sheet_data["column_mapping"] = column_rename_mapping
+                    
+                    print(f"Filtered sheet '{sheet_data['sheet_name']}' to columns: {renamed_columns}")
+
+        # Calculate totals
         total_records = sum(sheet["record_count"] for sheet in all_sheets_data)
         total_sheets = len(all_sheets_data)
         all_trade_names = list(set(sheet["trade_name"] for sheet in all_sheets_data))
+        
+        # Combine all records from all sheets
         all_records_combined = []
-        column_renaming_map = {
-            "Estimated Quantity": "quantity",
-            "Estimated_Quantity": "quantity",
-            "Actual_Quantity": "quantity",
-            "Actual Quantity": "quantity",
-            "Estimated_Total": "total",
-            "Actual_Total": "total",
-            "Rate_Inr_": "rate",
-            "Estimated_Area": "quantity",
-            
-            "Floor": "floor",
-            "Zone": "zone",
-            "Description": "description",
-            "Specification": "specification",
-            "Brand": "brand",
-            "Unit": "unit",
-            "Rate": "rate",
-            "Total":"total",
-            "Qty": "quantity",
-            
-        }
         for sheet_data in all_sheets_data:
-            modified_records = []
-            for record in sheet_data["records"]:
-                new_record = {}
-                for key, value in record.items():
-                    if key in column_renaming_map:
-                        new_key = column_renaming_map[key]
-                        new_record[new_key] = value
-                    else:
-                        new_record[key] = value
-                modified_records.append(new_record)
-            all_records_combined.extend(modified_records)
+            all_records_combined.extend(sheet_data["records"])
+
+        # Log the results
         print(f"Successfully processed Excel file with all sheets:")
         print(f"- Total sheets: {total_sheets}")
         print(f"- Total records: {total_records}")
         print(f"- Trade names: {all_trade_names}")
         print(f"- Images found: {len(images)}")
+        
         for sheet_data in all_sheets_data:
             print(f"- Sheet '{sheet_data['sheet_name']}': {sheet_data['record_count']} records, trade '{sheet_data['trade_name']}'")
-        return {
+
+        # Prepare response
+        response_data = {
             "status": "success",
             "filename": filename,
             "total_sheets": total_sheets,
@@ -651,16 +1006,44 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
             "data": all_records_combined,
             "images": images
         }
+        
+        # Add column mapping information if columns were filtered
+        if columns_to_include:
+            response_data["requested_columns"] = columns_to_include
+            response_data["column_mapping_applied"] = True
+            # Add sample of column mappings from first sheet
+            if all_sheets_data:
+                first_sheet = all_sheets_data[0]
+                if "column_mapping" in first_sheet:
+                    response_data["column_mapping"] = first_sheet["column_mapping"]
+                if "missing_columns" in first_sheet:
+                    response_data["missing_columns"] = first_sheet["missing_columns"]
+
+        print(f"=== FINAL RESPONSE DATA ===")
+        print(f"Response keys: {list(response_data.keys())}")
+        if "data" in response_data and response_data["data"]:
+            print(f"First record columns: {list(response_data['data'][0].keys())}")
+            print(f"Sample first record: {response_data['data'][0]}")
+
+        return response_data
+
     except HTTPException as he:
+        # Re-raise our own HTTP exceptions
         raise he
+        
     except Exception as e:
+        # Log the full error for debugging
         print(f"Error processing all sheets: {traceback.format_exc()}")
+        
         raise HTTPException(
             status_code=500,
             detail=f"Internal server error: {str(e)}"
         )
 
 def get_available_sheets(content: bytes) -> List[str]:
+    """
+    Get list of available sheet names from Excel file
+    """
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
         return wb.sheetnames
@@ -669,88 +1052,170 @@ def get_available_sheets(content: bytes) -> List[str]:
         return []
 
 def extract_vendor_name_from_sheet(content: bytes, sheet_name: str) -> str:
+    """
+    Extract vendor name from a specific sheet in Excel file
+    """
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
         ws = wb[sheet_name]
+        
+        # Look for vendor name in common locations
         vendor_name = None
+        
+        # Method 1: Look for merged cells that might contain vendor name (PRIORITY 1)
         for merged_range in ws.merged_cells.ranges:
             cell_value = ws.cell(merged_range.min_row, merged_range.min_col).value
             if cell_value and isinstance(cell_value, str):
                 text = str(cell_value).strip()
-                if (len(text) > 3 and len(text) < 100 and not text.isdigit() and
-                    any(word in text.lower() for word in ['ltd', 'inc', 'corp', 'company', 'solutions',
-                                                          'services', 'systems', 'works', 'enterprises',
-                                                          'waterproofing', 'plumbing', 'electrical', 'hvac',
-                                                          'painting', 'flooring', 'civil', 'structural',
-                                                          'mechanical', 'contractor', 'trading', 'construction'])):
+                # Check if it looks like a company/vendor name
+                if (len(text) > 3 and 
+                    len(text) < 100 and 
+                    not text.isdigit() and
+                    any(word in text.lower() for word in ['ltd', 'inc', 'corp', 'company', 'solutions', 'services', 'systems', 'works', 'enterprises', 'waterproofing', 'plumbing', 'electrical', 'hvac', 'painting', 'flooring', 'civil', 'structural', 'mechanical', 'contractor', 'trading', 'construction'])):
                     vendor_name = text
                     print(f"Found vendor name '{vendor_name}' in merged cell in sheet '{sheet_name}'")
                     return vendor_name
+        
+        # Method 2: Look for any meaningful text in merged cells (PRIORITY 2)
         for merged_range in ws.merged_cells.ranges:
             cell_value = ws.cell(merged_range.min_row, merged_range.min_col).value
             if cell_value and isinstance(cell_value, str):
                 text = str(cell_value).strip()
-                if (len(text) > 3 and len(text) < 100 and not text.isdigit() and text[0].isupper() and
-                    ' ' in text and not any(word in text.lower() for word in ['total', 'amount', 'quantity',
-                                                                              'rate', 'price', 'description',
-                                                                              'specification', 'unit', 'area',
-                                                                              'floor', 'zone', 'sr', 'sub', 'trade'])):
+                # Check if it looks like a vendor name (not too short, not too long, not a number)
+                if (len(text) > 3 and 
+                    len(text) < 100 and 
+                    not text.isdigit() and
+                    text[0].isupper() and  # Starts with capital letter
+                    ' ' in text and  # Contains spaces (likely a name)
+                    not any(word in text.lower() for word in ['total', 'amount', 'quantity', 'rate', 'price', 'description', 'specification', 'unit', 'area', 'floor', 'zone', 'sr', 'sub', 'trade'])):
                     vendor_name = text
                     print(f"Found potential vendor name '{vendor_name}' in merged cell in sheet '{sheet_name}'")
                     return vendor_name
+        
+        # Method 3: Look in first few rows for vendor-related patterns (PRIORITY 3)
         vendor_patterns = [
             r'vendor\s*name',
-            r'company\s*name',
+            r'company\s*name', 
             r'supplier\s*name',
             r'contractor\s*name',
             r'firm\s*name',
             r'organization\s*name'
         ]
+        
+        # Check first 10 rows for vendor name patterns
         for row in range(1, min(11, ws.max_row + 1)):
-            for col in range(1, min(10, ws.max_column + 1)):
+            for col in range(1, min(10, ws.max_col + 1)):
                 cell_value = ws.cell(row, col).value
                 if cell_value and isinstance(cell_value, str):
                     cell_text = str(cell_value).lower().strip()
+                    
+                    # Check if cell contains vendor pattern
                     for pattern in vendor_patterns:
                         if re.search(pattern, cell_text):
-                            for adj_col in range(col + 1, min(col + 5, ws.max_column + 1)):
+                            # Look for vendor name in adjacent cells
+                            for adj_col in range(col + 1, min(col + 5, ws.max_col + 1)):
                                 adj_value = ws.cell(row, adj_col).value
                                 if adj_value and isinstance(adj_value, str) and len(str(adj_value).strip()) > 2:
                                     vendor_name = str(adj_value).strip()
                                     print(f"Found vendor name '{vendor_name}' in sheet '{sheet_name}' at row {row}, col {adj_col}")
                                     return vendor_name
-        # Additional methods omitted for brevity and can be included similarly...
-        if (len(sheet_name) > 3 and len(sheet_name) < 50 and not sheet_name.isdigit() and
-            any(word in sheet_name.lower() for word in ['ltd', 'inc', 'corp', 'company', 'solutions',
-                                                        'services', 'systems', 'waterproofing', 'plumbing',
-                                                        'electrical', 'hvac', 'painting', 'flooring',
-                                                        'civil', 'structural', 'mechanical', 'contractor',
-                                                        'trading', 'construction'])):
+        
+        # Method 4: Look for cells with company-like patterns in first few rows (PRIORITY 4)
+        for row in range(1, min(21, ws.max_row + 1)):
+            for col in range(1, min(10, ws.max_col + 1)):
+                cell_value = ws.cell(row, col).value
+                if cell_value and isinstance(cell_value, str):
+                    text = str(cell_value).strip()
+                    # Check for company name patterns
+                    if (len(text) > 5 and 
+                        len(text) < 80 and
+                        not text.isdigit() and
+                        text[0].isupper() and  # Starts with capital letter
+                        any(word in text.lower() for word in ['ltd', 'inc', 'corp', 'company', 'solutions', 'services', 'systems', 'works', 'enterprises', 'waterproofing', 'plumbing', 'electrical', 'hvac', 'painting', 'flooring', 'civil', 'structural', 'mechanical', 'contractor', 'trading', 'construction'])):
+                        vendor_name = text
+                        print(f"Found vendor name '{vendor_name}' in sheet '{sheet_name}' at row {row}, col {col}")
+                        return vendor_name
+        
+        # Method 5: Look for any text that looks like a vendor name in the first few rows (PRIORITY 5)
+        for row in range(1, min(10, ws.max_row + 1)):
+            for col in range(1, min(10, ws.max_col + 1)):
+                cell_value = ws.cell(row, col).value
+                if cell_value and isinstance(cell_value, str):
+                    text = str(cell_value).strip()
+                    # Check if it looks like a vendor name (not too short, not too long, not a number)
+                    if (len(text) > 3 and 
+                        len(text) < 100 and 
+                        not text.isdigit() and
+                        text[0].isupper() and  # Starts with capital letter
+                        ' ' in text and  # Contains spaces (likely a name)
+                        not any(word in text.lower() for word in ['total', 'amount', 'quantity', 'rate', 'price', 'description', 'specification', 'unit', 'area', 'floor', 'zone', 'sr', 'sub', 'trade', 'estimated', 'actual'])):
+                        vendor_name = text
+                        print(f"Found potential vendor name '{vendor_name}' in sheet '{sheet_name}' at row {row}, col {col}")
+                        return vendor_name
+        
+        # Method 6: Look for any meaningful text in the first row that could be a vendor name (PRIORITY 6)
+        for col in range(1, min(15, ws.max_col + 1)):
+            cell_value = ws.cell(1, col).value
+            if cell_value and isinstance(cell_value, str):
+                text = str(cell_value).strip()
+                # Check if it looks like a vendor name
+                if (len(text) > 3 and 
+                    len(text) < 100 and 
+                    not text.isdigit() and
+                    text[0].isupper() and  # Starts with capital letter
+                    ' ' in text and  # Contains spaces (likely a name)
+                    not any(word in text.lower() for word in ['total', 'amount', 'quantity', 'rate', 'price', 'description', 'specification', 'unit', 'area', 'floor', 'zone', 'sr', 'sub', 'trade', 'estimated', 'actual', 'dismantling', 'existing'])):
+                    vendor_name = text
+                    print(f"Found potential vendor name '{vendor_name}' in first row of sheet '{sheet_name}' at col {col}")
+                    return vendor_name
+        
+        # Method 7: Use sheet name as vendor name ONLY if it looks like a company name (LAST RESORT)
+        if (len(sheet_name) > 3 and 
+            len(sheet_name) < 50 and
+            not sheet_name.isdigit() and
+            any(word in sheet_name.lower() for word in ['ltd', 'inc', 'corp', 'company', 'solutions', 'services', 'systems', 'waterproofing', 'plumbing', 'electrical', 'hvac', 'painting', 'flooring', 'civil', 'structural', 'mechanical', 'contractor', 'trading', 'construction'])):
             vendor_name = sheet_name
             print(f"Using sheet name '{sheet_name}' as vendor name (last resort)")
             return vendor_name
+        
+        # Default: return sheet name if no vendor name found
         print(f"No vendor name found in sheet '{sheet_name}', using sheet name as fallback")
         return sheet_name
+        
     except Exception as e:
         print(f"Error extracting vendor name from sheet '{sheet_name}': {e}")
         return sheet_name
 
 def read_all_sheets_with_vendor_names(content: bytes):
+    
+    """
+    Read all sheets from Excel file and extract vendor names from each sheet
+    """
     try:
         wb = load_workbook(io.BytesIO(content), data_only=True)
         all_sheets_data = []
+        
         for sheet_name in wb.sheetnames:
             print(f"Processing sheet: {sheet_name}")
+            
+            # Extract vendor name from this sheet
             vendor_name = extract_vendor_name_from_sheet(content, sheet_name)
+            
+            # Read data from this sheet
             df, trade_names = read_excel_with_trade_names(content, sheet_name)
+            
             if not df.empty:
+                # Add trade_name and sheet name to DataFrame
                 df['trade_name'] = vendor_name
                 df['sheet_name'] = sheet_name
+                
+                # Convert to records
                 all_df = df.replace({pd.NaT: None})
                 try:
                     records = json.loads(all_df.to_json(orient='records', date_format='iso'))
                 except Exception as e:
                     print(f"JSON conversion error for sheet {sheet_name}: {e}")
+                    # Manual conversion fallback
                     records = []
                     for _, row in df.iterrows():
                         record = {}
@@ -762,6 +1227,7 @@ def read_all_sheets_with_vendor_names(content: bytes):
                             else:
                                 record[col] = value
                         records.append(record)
+                
                 sheet_data = {
                     "sheet_name": sheet_name,
                     "trade_name": vendor_name,
@@ -771,33 +1237,45 @@ def read_all_sheets_with_vendor_names(content: bytes):
                     "trade_names": [t for t in trade_names if t['sheet_name'] == sheet_name],
                     "trade_names_list": [t['trade_name'] for t in trade_names if t['sheet_name'] == sheet_name]
                 }
+                
                 all_sheets_data.append(sheet_data)
                 print(f"Processed sheet '{sheet_name}' with {len(df)} records and trade '{vendor_name}'")
             else:
                 print(f"Sheet '{sheet_name}' is empty, skipping")
+        
         return all_sheets_data
+        
     except Exception as e:
         print(f"Error reading all sheets: {e}")
         return []
 
 @app.post("/list-sheets/")
 async def list_sheets(request: Request):
+    """
+    List available sheets in Excel file from URL
+    """
     try:
+        # Parse JSON body
         body = await request.json()
         file_url = body.get("file_url")
+        
         if not file_url:
             raise HTTPException(
                 status_code=400,
                 detail="file_url is required in JSON body"
             )
+        
+        # Download file and get sheet names
         content, filename = download_file_from_url(file_url)
         sheet_names = get_available_sheets(content)
+        
         return {
             "status": "success",
             "filename": filename,
             "available_sheets": sheet_names,
             "total_sheets": len(sheet_names)
         }
+        
     except HTTPException as he:
         raise he
     except json.JSONDecodeError as e:
@@ -820,7 +1298,10 @@ async def upload_excel(
     sheet_name: Optional[str] = Form(None),
 ):
     try:
+        # Read file content
         content = await file.read()
+        
+        # Parse columns parameter if provided
         columns_to_include = None
         if columns:
             try:
@@ -832,15 +1313,23 @@ async def upload_excel(
                     status_code=400,
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
+        
+        # If no sheet_name is specified, process all sheets
         if not sheet_name:
             print("No sheet_name specified, processing all sheets")
             return process_all_sheets_content(content, file.filename, columns_to_include)
         else:
+            # Process the content using the shared function for single sheet
             return process_excel_content(content, file.filename, vendor_name, columns_to_include, sheet_name)
+
     except HTTPException as he:
+        # Re-raise our own HTTP exceptions
         raise he
+        
     except Exception as e:
+        # Log the full error for debugging
         print(f"Error processing file: {traceback.format_exc()}")
+        
         raise HTTPException(
             status_code=500,
             detail=f"Internal server error: {str(e)}"
@@ -851,13 +1340,27 @@ async def upload_all_sheets_from_url(
     file_url: str = Form(...),
     columns: Optional[str] = Form(None),
 ):
+    """
+    Upload Excel file from URL and process all sheets, extracting vendor names from each sheet
+    """
     try:
+        print(f"=== upload-all-sheets-from-url endpoint called ===")
+        print(f"file_url: {file_url}")
+        print(f"columns parameter: {columns}")
+        print(f"columns type: {type(columns)}")
+        
+        # Download file from URL
         print(f"Downloading file from URL: {file_url}")
         content, filename = download_file_from_url(file_url)
+
+        # Parse columns parameter if provided
         columns_to_include = None
         if columns:
             try:
+                print(f"Parsing columns JSON: {columns}")
                 columns_to_include = json.loads(columns)
+                print(f"Parsed columns_to_include: {columns_to_include}")
+                print(f"Type: {type(columns_to_include)}")
                 if not isinstance(columns_to_include, list):
                     raise ValueError("Columns must be a list")
             except (json.JSONDecodeError, ValueError) as e:
@@ -865,20 +1368,53 @@ async def upload_all_sheets_from_url(
                     status_code=400,
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
-        return process_all_sheets_content(content, filename, columns_to_include)
+        
+        print(f"Final columns_to_include: {columns_to_include}")
+        
+        # Process all sheets using the new function
+        if filename.lower().endswith(('.xlsx', '.xls')):
+            response_data = process_all_sheets_content(content, filename, columns_to_include)
+            response_data["file_type"] = "excel"
+            return response_data
+        elif filename.lower().endswith('.pdf'):
+            try:
+                result = pdf_processor.process_pdf(content, "")
+                return {
+                    "file_type": "pdf",
+                    "filename": filename,
+                    "status": "success",
+                    "vendor_details": result["vendor_details"],
+                    "tables_found": result["total_tables"],
+                    "tables": result["tables"]
+                }
+            except Exception as e:
+                print(f"Error processing PDF: {traceback.format_exc()}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"PDF processing error: {str(e)}"
+                )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type: {filename}"
+            )
+
     except HTTPException as he:
         raise he
     except Exception as e:
+        # Log the full error for debugging
         print(f"Error processing all sheets from URL: {traceback.format_exc()}")
+        
         raise HTTPException(
             status_code=500,
             detail=f"Internal server error: {str(e)}"
         )
 
+# Add a test endpoint to check if server is running
 @app.get("/")
 async def root():
     return {
-        "message": "Excel Upload API is running",
+        "message": "Excel Upload API is running", 
         "status": "healthy",
         "features": {
             "single_sheet_processing": "Process specific sheet with vendor name parameter",
