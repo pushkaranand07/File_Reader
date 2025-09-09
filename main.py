@@ -839,7 +839,19 @@ def standardize_record_format(record: dict) -> dict:
     """
     allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
     standardized = {field: "NA" for field in allowed_fields}
-    standardized["quantity"] = "0"  # Set default quantity to "0" instead of "NA"
+    
+    # Initialize numeric fields with 0
+    numeric_fields = ["quantity", "rate", "total"]
+    for field in numeric_fields:
+        standardized[field] = 0
+        
+    def clean_description(desc):
+        if not desc:
+            return desc
+        # Remove sheet name patterns like "- Sheet1" or "- Sheet1 - Sheet1"
+        cleaned = re.sub(r'\s*-\s*Sheet\d+(?:\s*-\s*Sheet\d+)*\s*$', '', str(desc))
+        return cleaned.strip()
+    # Set default quantity to "0" instead of "NA"
     
     # Field mapping for common variations
     field_mappings = {
@@ -860,15 +872,27 @@ def standardize_record_format(record: dict) -> dict:
         # Check if key directly matches an allowed field
         if key_lower in [f.lower() for f in allowed_fields]:
             field_name = next(f for f in allowed_fields if f.lower() == key_lower)
-            default_value = "0" if field_name == "quantity" else "NA"
-            standardized[field_name] = value or default_value
+            if field_name in ["quantity", "rate", "total"]:
+                try:
+                    standardized[field_name] = float(value) if value is not None else 0
+                except (ValueError, TypeError):
+                    standardized[field_name] = 0
+            elif field_name == "description":
+                standardized[field_name] = clean_description(value) if value is not None else "NA"
+            else:
+                standardized[field_name] = value or "NA"
             continue
             
         # Check mapped fields
         for std_field, variations in field_mappings.items():
             if any(var.lower().replace('_', '').replace(' ', '') == key_lower for var in variations):
-                default_value = "0" if std_field == "quantity" else "NA"
-                standardized[std_field] = value or default_value
+                if std_field in ["quantity", "rate", "total"]:
+                    try:
+                        standardized[std_field] = float(value) if value is not None else 0
+                    except (ValueError, TypeError):
+                        standardized[std_field] = 0
+                else:
+                    standardized[std_field] = value or "NA"
                 assigned = True
                 break
                 
@@ -876,10 +900,11 @@ def standardize_record_format(record: dict) -> dict:
         if not assigned and isinstance(value, str) and len(str(value).strip()) > 0:
             if any(word in key_lower for word in ['name', 'item', 'product', 'description', 'detail']):
                 current_desc = standardized['description']
+                cleaned_value = clean_description(value)
                 if current_desc == "NA":
-                    standardized['description'] = value
+                    standardized['description'] = cleaned_value
                 else:
-                    standardized['description'] = f"{current_desc} - {value}"
+                    standardized['description'] = clean_description(f"{current_desc} - {cleaned_value}")
     
     return standardized
 
