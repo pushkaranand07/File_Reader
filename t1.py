@@ -1,865 +1,1761 @@
-import sys
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+import pandas as pd
+from pymongo import MongoClient
+import base64
 import os
-import mimetypes
-import psd_tools
+import re
+from io import BytesIO
+from PIL import Image, ImageTk
+from openpyxl import load_workbook
+import json
+from datetime import datetime
+import numpy as np
 
-import fitz  # PyMuPDF
-from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QGraphicsView, QGraphicsScene, QGraphicsPixmapItem,
-    QGraphicsPathItem, QToolBar, QAction, QFileDialog, QColorDialog, QComboBox,
-    QLabel, QHBoxLayout, QWidget, QSizePolicy, QMessageBox, QListWidget,
-    QListWidgetItem, QSplitter, QVBoxLayout, QTableWidget, QTableWidgetItem, QTextEdit
-)
-from PyQt5.QtGui import (
-    QPixmap, QImage, QPainter, QPen, QPainterPath, QBrush, QColor, QIcon, QFont
-)
-from PyQt5.QtCore import Qt, QPointF, QRectF, QSize, QEvent, pyqtSignal
-from PyQt5.QtWidgets import QGestureRecognizer
-from PyQt5.QtPrintSupport import QPrinter
-
-# Optional: CSV & PSD
-try:
-    import pandas as pd
-except ImportError:
-    pd = None
-
-try:
-    from psd_tools import PSDImage
-except ImportError:
-    PSDImage = None
-
-class PDFDrawingView(QGraphicsView):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setScene(QGraphicsScene(self))
-        self.setRenderHint(QPainter.Antialiasing, True)
-        self.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        self.setDragMode(QGraphicsView.ScrollHandDrag)
-        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setResizeAnchor(QGraphicsView.AnchorUnderMouse)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.drawing = False
-        self.current_path = None
-        self.current_item = None
-        self.pen = QPen(Qt.red, 3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
-        self.highlighter_mode = False
-        self.page_item = None
-        self.undo_stack = []
-        self.redo_stack = []
-        self.zoom_factor = 1.0
-        self.min_zoom = 0.5
+class EnhancedVendorApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Vendor Master Label Uploader")
+        self.root.geometry("1400x900")
+        self.root.config(bg="#fff8e1")
         
-        # Enable touch gestures
-        self.setAttribute(Qt.WA_AcceptTouchEvents, True)
-        self.grabGesture(Qt.PinchGesture)
+        self.vendor_name = tk.StringVar()
+        self.df = None
+        self.mapping_vars = {}
+        self.visibility_vars = {}
+        self.master_labels = ["Name", "Email", "Phone", "Address", "Product", "Date", "Price", "Category", "ID", "Image", "Serial Number"]
+        self.file_type = None
+        self.file_path = None
+        self.image_counter_prefix = 'a'
+        self.image_counter = 1
+        self.tree_image_data = {}
+        self.attribute_visibility = {}
+        self.visible_attributes = []
+        self.original_column_order = []
+        self.header_info = {}
+        self.separated_headers = []
+        self.data_start_row = 0
         
-        # Touch gesture variables
-        self.pinch_scale_factor = 1.0
-        self.last_pinch_scale = 1.0
-        
-        # Touch event variables for manual pinch detection
-        self.touch_points = {}
-        self.initial_distance = 0
-        self.is_pinching = False
-        self.max_zoom = 5.0
-        self.zoom_step = 0.01  # Further reduced from 0.1 to make zoom much slower
-        self.setup_high_dpi()
-        self.setAttribute(Qt.WA_AcceptTouchEvents, True)
-        self.viewport().setAttribute(Qt.WA_AcceptTouchEvents, True)
-        self.grabGesture(Qt.PanGesture)
-        self.setTabletTracking(True)
-
-    def setup_high_dpi(self):
-        screen = QApplication.primaryScreen()
-        dpi = screen.logicalDotsPerInch() if screen else 96
-        scale_factor = dpi / 96.0
-        self.pen.setWidthF(3.0 * scale_factor)
-        self.scale_factor = scale_factor
-
-    def set_pdf_page(self, pixmap):
+        # Initialize MongoDB connection
         try:
-            self.scene().clear()
-            self.undo_stack = []
-            self.redo_stack = []
-            self.page_item = self.scene().addPixmap(pixmap)
-            self.page_item.setZValue(0)
-            rect = QRectF(pixmap.rect())
-            self.setSceneRect(rect)
-            self.zoom_factor = 1.0
-            self.fitInView(rect, Qt.KeepAspectRatio)
+            self.client = MongoClient("mongodb://localhost:27017/")
+            self.db = self.client["check"]
+            self.client.server_info()
         except Exception as e:
-            print(f"Error setting image/PDF page: {e}")
+            messagebox.showerror("Database Connection Error",
+                               f"Could not connect to MongoDB:\n{str(e)}\n\nPlease ensure MongoDB is running.")
+            self.client = None
+            self.db = None
+        
+        self.create_header()
+        self.create_main_controls()
+        self.create_dynamic_frame()
+        self.update_vendor_dropdown()
 
-    def set_pen_color(self, color):
-        if self.highlighter_mode:
-            transparent_color = QColor(color.red(), color.green(), color.blue(), 120)
-            self.pen.setColor(transparent_color)
-        else:
-            self.pen.setColor(color)
+    def create_header(self):
+        header_frame = tk.Frame(self.root, bg="#fbc02d", pady=10)
+        header_frame.pack(fill=tk.X)
+        
+        tk.Label(header_frame, text="Vendor Master Label Mapper",
+                font=("Helvetica", 18, "bold"), bg="#fbc02d", fg="white").pack(side=tk.LEFT, padx=20)
+        
+        self.refresh_btn = tk.Button(header_frame, text="🔄 Full Refresh", font=("Arial", 12, "bold"),
+                                   bg="#4caf50", fg="white", command=self.refresh_application)
+        self.refresh_btn.pack(side=tk.RIGHT, padx=20)
 
-    def set_pen_size(self, size):
-        self.pen.setWidthF(float(size) * getattr(self, 'scale_factor', 1.0))
+    def create_main_controls(self):
+        vendor_frame = tk.Frame(self.root, bg="#fff8e1")
+        vendor_frame.pack(pady=10)
+        
+        controls_container = tk.Frame(vendor_frame, bg="#fff8e1")
+        controls_container.pack()
+        
+        tk.Label(controls_container, text="Vendor Name:", font=("Arial", 12), bg="#fff8e1").pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.vendor_combo = ttk.Combobox(controls_container, textvariable=self.vendor_name, font=("Arial", 12), width=28)
+        self.vendor_combo.pack(side=tk.LEFT, padx=10)
+        self.vendor_combo.bind('<KeyRelease>', self.update_vendor_dropdown)
+        self.vendor_combo.bind('<Button-1>', self.update_vendor_dropdown)
+        
+        tk.Button(controls_container, text="Upload File(s)", font=("Arial", 11), bg="#ff9800", fg="white", command=self.upload_file).pack(side=tk.LEFT, padx=10)
+        tk.Button(controls_container, text="View Data", font=("Arial", 11), bg="#009688", fg="white", command=self.display_data_from_db).pack(side=tk.LEFT, padx=10)
 
-    def set_drawing_tool(self, tool):
-        self.highlighter_mode = (tool == "Highlighter")
-        scale = getattr(self, 'scale_factor', 1.0)
-        if self.highlighter_mode:
-            color = self.pen.color()
-            if color.alpha() == 255:
-                color.setAlpha(120)
-            self.pen.setColor(color)
-            self.pen.setWidthF(15.0 * scale)
-        elif tool == "Marker":
-            self.pen.setWidthF(8.0 * scale)
-            color = self.pen.color()
-            color.setAlpha(255)
-            self.pen.setColor(color)
-        else:  # Pen
-            self.pen.setWidthF(3.0 * scale)
-            color = self.pen.color()
-            color.setAlpha(255)
-            self.pen.setColor(color)
+    def create_dynamic_frame(self):
+        self.dynamic_frame = tk.Frame(self.root, bg="#fffde7")
+        self.dynamic_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-    def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self.dragMode() == QGraphicsView.NoDrag:
-            try:
-                scene_pos = self.mapToScene(event.pos())
-                self.drawing = True
-                self.current_path = QPainterPath()
-                self.current_path.moveTo(scene_pos)
-                brush = QBrush(self.pen.color()) if self.highlighter_mode else QBrush(Qt.NoBrush)
-                self.current_item = self.scene().addPath(self.current_path, self.pen, brush)
-                self.current_item.setZValue(1)
-            except Exception as e:
-                print(f"Error in mousePressEvent: {e}")
-                self.drawing = False
-        else:
-            super().mousePressEvent(event)
+    def refresh_application(self):
+        try:
+            self.df = None
+            self.mapping_vars = {}
+            self.visibility_vars = {}
+            self.file_type = None
+            self.file_path = None
+            self.tree_image_data = {}
+            self.attribute_visibility = {}
+            self.visible_attributes = []
+            self.original_column_order = []
+            self.header_info = {}
+            self.separated_headers = []
+            
+            self.clear_dynamic_frame()
+            self.update_vendor_dropdown()
+            self.show_refresh_success_message()
+        except Exception as e:
+            messagebox.showerror("Refresh Error", f"Error during refresh: {str(e)}")
 
-    def mouseMoveEvent(self, event):
-        if self.drawing and self.current_path and self.current_item:
-            try:
-                scene_pos = self.mapToScene(event.pos())
-                self.current_path.lineTo(scene_pos)
-                self.current_item.setPath(self.current_path)
-            except Exception as e:
-                print(f"Error in mouseMoveEvent: {e}")
-        else:
-            super().mouseMoveEvent(event)
+    def refresh_current_view(self):
+        try:
+            if self.df is not None:
+                self.show_enhanced_mapping_ui()
+            elif self.vendor_name.get().strip():
+                self.display_data_from_db()
+            else:
+                self.show_refresh_success_message()
+            messagebox.showinfo("View Refreshed", "Current view has been refreshed successfully!")
+        except Exception as e:
+            messagebox.showerror("Refresh Error", f"Error refreshing view: {str(e)}")
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self.drawing:
-            self.drawing = False
-            if self.current_item:
-                self.undo_stack.append(self.current_item)
-                self.redo_stack.clear()
-                self.current_path = None
-                self.current_item = None
-        super().mouseReleaseEvent(event)
-
-    # ... (Tablet and touch support unchanged, omitted here for brevity)
-
-    def undo(self):
-        if self.undo_stack:
-            item = self.undo_stack.pop()
-            if item.scene():
-                self.scene().removeItem(item)
-            self.redo_stack.append(item)
-
-    def redo(self):
-        if self.redo_stack:
-            item = self.redo_stack.pop()
-            self.scene().addItem(item)
-            item.setZValue(1)
-            self.undo_stack.append(item)
-
-    def clear_annotations(self):
-        items_to_remove = []
-        for item in self.scene().items():
-            if isinstance(item, QGraphicsPathItem) and item != self.page_item:
-                items_to_remove.append(item)
-        for item in items_to_remove:
-            self.scene().removeItem(item)
-        self.undo_stack = []
-        self.redo_stack = []
-
-    def save_as_image(self):
-        if not self.page_item:
-            QMessageBox.warning(self.parent(), "Warning", "No image/PDF page loaded!")
-            return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Save as Image", "", "PNG Files (*.png);;JPEG Files (*.jpg *.jpeg);;All Files (*)"
-        )
-        if file_path:
-            try:
-                rect = self.sceneRect()
-                pixmap = QPixmap(int(rect.width()), int(rect.height()))
-                pixmap.fill(Qt.white)
-                painter = QPainter(pixmap)
-                painter.setRenderHint(QPainter.Antialiasing)
-                self.scene().render(painter, QRectF(pixmap.rect()), rect)
-                painter.end()
-                if pixmap.save(file_path):
-                    QMessageBox.information(self.parent(), "Success", f"Image saved to {file_path}")
+    def clean_and_validate_dataframe(self, df):
+        """Clean the dataframe by handling NaN, None, and invalid values"""
+        try:
+            # Filter out rows that contain only 'Total'
+            df = df[~df.astype(str).apply(lambda x: x.str.strip().eq('Total')).all(axis=1)]
+            
+            df = df.replace(['nan', 'NaN', 'None', 'null', 'NULL', ''], np.nan)
+            
+            for col in df.columns:
+                col_lower = str(col).lower()
+                if any(keyword in col_lower for keyword in ['price', 'cost', 'amount', 'total', 'value', 'qty', 'quantity', 'rate']):
+                    df[col] = pd.to_numeric(df[col], errors='coerce')
+                    df[col] = df[col].fillna(0)
                 else:
-                    QMessageBox.warning(self.parent(), "Error", "Failed to save image!")
-            except Exception as e:
-                QMessageBox.critical(self.parent(), "Error", f"Error saving image: {str(e)}")
+                    df[col] = df[col].fillna('')
+            
+            return df
+        except Exception as e:
+            print(f"Error cleaning dataframe: {str(e)}")
+            return df
 
-    def save_as_pdf(self):
-        if not self.page_item:
-            QMessageBox.warning(self.parent(), "Warning", "No image/PDF page loaded!")
-            return
-        file_path, _ = QFileDialog.getSaveFileName(
-            self, "Save as PDF", "", "PDF Files (*.pdf)"
-        )
-        if file_path:
+    def read_excel_with_formulas_evaluated(self, file_path):
+        """Read Excel file ensuring formulas are evaluated to their values"""
+        try:
+            wb = load_workbook(file_path, data_only=True)
+            ws = wb.active
+            
+            data = []
+            for row in ws.iter_rows(values_only=True):
+                data.append(list(row) if row else [])
+            
+            data = [row for row in data if any(cell for cell in row if cell is not None and str(cell).strip())]
+            
+            if not data:
+                return None
+            
+            header_row_idx = 0
+            for i, row in enumerate(data):
+                if self.looks_like_header_row(row):
+                    header_row_idx = i
+                    break
+                elif self.looks_like_data_row(row):
+                    header_row_idx = max(0, i - 1)
+                    break
+            
+            if header_row_idx < len(data):
+                headers = []
+                header_row = data[header_row_idx]
+                for i, cell in enumerate(header_row):
+                    if cell is not None and str(cell).strip():
+                        headers.append(str(cell).strip())
+                    else:
+                        headers.append(f"Column_{i+1}")
+                
+                data_rows = data[header_row_idx + 1:]
+                
+                clean_data = []
+                for row in data_rows:
+                    if any(cell for cell in row if cell is not None and str(cell).strip()):
+                        if len(row) < len(headers):
+                            row.extend([None] * (len(headers) - len(row)))
+                        elif len(row) > len(headers):
+                            row = row[:len(headers)]
+                        clean_data.append(row)
+                
+                if clean_data:
+                    df = pd.DataFrame(clean_data, columns=headers)
+                    return self.clean_and_validate_dataframe(df)
+            
+            return None
+            
+        except Exception as e:
+            print(f"Error reading Excel with openpyxl: {str(e)}")
             try:
-                printer = QPrinter(QPrinter.HighResolution)
-                printer.setOutputFormat(QPrinter.PdfFormat)
-                printer.setOutputFileName(file_path)
-                rect = self.sceneRect()
-                printer.setPaperSize(rect.size(), QPrinter.Point)
-                printer.setPageMargins(0, 0, 0, 0, QPrinter.Point)
-                painter = QPainter(printer)
-                painter.setRenderHint(QPainter.Antialiasing)
-                self.scene().render(painter)
-                painter.end()
-                QMessageBox.information(self.parent(), "Success", f"PDF saved to {file_path}")
-            except Exception as e:
-                QMessageBox.critical(self.parent(), "Error", f"Error saving PDF: {str(e)}")
+                df = pd.read_excel(file_path)
+                return self.clean_and_validate_dataframe(df)
+            except Exception as e2:
+                print(f"Error reading Excel with pandas: {str(e2)}")
+                return None
 
-    def wheelEvent(self, event):
-        try:
-            if event.modifiers() & Qt.ControlModifier:
-                zoom_direction = 1 if event.angleDelta().y() > 0 else -1
-                self.apply_zoom(zoom_direction)
-            else:
-                super().wheelEvent(event)
-        except Exception as e:
-            print(f"Error in wheelEvent: {e}")
-
-    def event(self, event):
-        """Handle gesture and touch events for zoom"""
-        if event.type() == QEvent.Gesture:
-            return self.gestureEvent(event)
-        elif event.type() == QEvent.TouchBegin:
-            return self.touchEvent(event)
-        elif event.type() == QEvent.TouchUpdate:
-            return self.touchEvent(event)
-        elif event.type() == QEvent.TouchEnd:
-            return self.touchEvent(event)
-        return super().event(event)
-
-    def touchEvent(self, event):
-        """Handle touch events for manual pinch detection"""
-        try:
-            import math
-            
-            touch_points = event.touchPoints()
-            print(f"Touch event: {len(touch_points)} points")
-            
-            if len(touch_points) == 2:
-                # Two finger touch - potential pinch
-                point1 = touch_points[0].pos()
-                point2 = touch_points[1].pos()
-                
-                # Calculate distance between touch points
-                distance = math.sqrt((point1.x() - point2.x())**2 + (point1.y() - point2.y())**2)
-                
-                if event.type() == QEvent.TouchBegin:
-                    self.initial_distance = distance
-                    self.is_pinching = True
-                    print(f"Pinch started: initial distance = {distance}")
-                    
-                elif event.type() == QEvent.TouchUpdate and self.is_pinching:
-                    if self.initial_distance > 0:
-                        scale_factor = distance / self.initial_distance
-                        print(f"Pinch update: distance = {distance}, scale = {scale_factor}")
-                        
-                        # Apply zoom based on scale change (less sensitive for slower zoom)
-                        if scale_factor > 1.15:  # Zoom in threshold (increased from 1.05 to require more movement)
-                            self.apply_zoom(1)
-                            self.initial_distance = distance  # Reset for next calculation
-                            print("Touch zoom in")
-                        elif scale_factor < 0.85:  # Zoom out threshold (decreased from 0.95 to require more movement)
-                            self.apply_zoom(-1)
-                            self.initial_distance = distance  # Reset for next calculation
-                            print("Touch zoom out")
-                            
-                elif event.type() == QEvent.TouchEnd:
-                    self.is_pinching = False
-                    print("Pinch ended")
-                    
-                event.accept()
-                return True
-                
-            elif event.type() == QEvent.TouchEnd:
-                self.is_pinching = False
-                
-        except Exception as e:
-            print(f"Error in touchEvent: {e}")
-            import traceback
-            traceback.print_exc()
-            
-        return False
-
-    def gestureEvent(self, event):
-        """Handle pinch gesture for touch zoom"""
-        try:
-            from PyQt5.QtWidgets import QPinchGesture
-            
-            pinch = event.gesture(Qt.PinchGesture)
-            if pinch and isinstance(pinch, QPinchGesture):
-                print(f"Pinch gesture detected: state={pinch.state()}, scale={pinch.scaleFactor()}")
-                
-                if pinch.state() == Qt.GestureStarted:
-                    self.last_pinch_scale = 1.0
-                    print("Pinch started")
-                    
-                elif pinch.state() == Qt.GestureUpdated:
-                    current_scale = pinch.scaleFactor()
-                    total_scale = pinch.totalScaleFactor()
-                    
-                    print(f"Pinch updated: current={current_scale}, total={total_scale}")
-                    
-                    # Use total scale factor for more reliable zooming
-                    if total_scale > 1.1:  # Zoom in threshold
-                        self.apply_zoom(1)
-                        print("Zooming in")
-                    elif total_scale < 0.9:  # Zoom out threshold
-                        self.apply_zoom(-1)
-                        print("Zooming out")
-                        
-                elif pinch.state() == Qt.GestureFinished:
-                    print("Pinch finished")
-                
-                event.accept()
-                return True
-        except Exception as e:
-            print(f"Error in gestureEvent: {e}")
-            import traceback
-            traceback.print_exc()
+    def looks_like_header_row(self, row):
+        """Check if a row looks like headers"""
+        if not row:
+            return False
         
-        return False
-
-    def apply_zoom(self, direction):
-        new_zoom = self.zoom_factor + (direction * self.zoom_step)
-        if new_zoom < self.min_zoom:
-            new_zoom = self.min_zoom
-        elif new_zoom > self.max_zoom:
-            new_zoom = self.max_zoom
-        if new_zoom != self.zoom_factor:
-            scale = new_zoom / self.zoom_factor
-            self.scale(scale, scale)
-            self.zoom_factor = new_zoom
-            if self.parent() and hasattr(self.parent(), 'update_zoom_status'):
-                self.parent().update_zoom_status()
-
-    def apply_touch_zoom(self, direction, zoom_amount):
-        """Apply zoom for touch gestures with custom zoom amount"""
-        # Use smaller increments for smoother touch zoom
-        touch_zoom_step = min(zoom_amount, 0.1)  # Cap the zoom step for smooth experience
-        new_zoom = self.zoom_factor + (direction * touch_zoom_step)
+        text_cells = [str(cell).lower().strip() for cell in row if cell is not None and str(cell).strip()]
+        if len(text_cells) < 2:
+            return False
         
-        if new_zoom < self.min_zoom:
-            new_zoom = self.min_zoom
-        elif new_zoom > self.max_zoom:
-            new_zoom = self.max_zoom
-            
-        if new_zoom != self.zoom_factor:
-            scale = new_zoom / self.zoom_factor
-            self.scale(scale, scale)
-            self.zoom_factor = new_zoom
-            if self.parent() and hasattr(self.parent(), 'update_zoom_status'):
-                self.parent().update_zoom_status()
+        header_patterns = [
+            r'name', r'description', r'item', r'product', r'serial', r'no', r'qty',
+            r'quantity', r'price', r'rate', r'amount', r'total', r'cost', r'category',
+            r'type', r'date', r'time', r'floor', r'area', r'unit'
+        ]
+        
+        matches = 0
+        for cell_text in text_cells:
+            for pattern in header_patterns:
+                if re.search(pattern, cell_text):
+                    matches += 1
+                    break
+        
+        return matches >= 2
 
-    def reset_zoom(self):
-        if self.page_item:
-            self.zoom_factor = 1.0
-            self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
-            if self.parent() and hasattr(self.parent(), 'update_zoom_status'):
-                self.parent().update_zoom_status()
+    def looks_like_data_row(self, row):
+        """Check if a row looks like data"""
+        if not row:
+            return False
+        
+        non_empty = [cell for cell in row if cell is not None and str(cell).strip()]
+        if len(non_empty) < 2:
+            return False
+        
+        numeric_count = 0
+        for cell in non_empty:
+            try:
+                float(str(cell))
+                numeric_count += 1
+            except (ValueError, TypeError):
+                pass
+        
+        return numeric_count >= 1
 
-    def zoom_in(self):
-        self.apply_zoom(1)
+    def upload_file(self):
+        if self.db is None:
+            messagebox.showerror("Database Error", "No database connection available.")
+            return
 
-    def zoom_out(self):
-        self.apply_zoom(-1)
+        file_paths = filedialog.askopenfilenames(filetypes=[("CSV and Excel Files", "*.csv *.xlsx")])
+        if not file_paths:
+            return
 
-class PDFDrawingApp(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("Multi-Format Drawing Application")
-        self.setup_high_dpi()
-        screen = QApplication.primaryScreen()
-        screen_rect = screen.availableGeometry() if screen else QRectF(0, 0, 1200, 800)
-        self.setGeometry(100, 100, int(screen_rect.width() * 0.8), int(screen_rect.height() * 0.8))
-        self.doc = None
-        self.current_page = 0
-        self.page_annotations = {}
-        self.current_widget_type = 'graphics'
-        self.setup_ui()
-        self.create_toolbar()
-        self.create_statusbar()
-        self.show_placeholder()
+        vendor = self.vendor_name.get().strip()
+        if not vendor:
+            messagebox.showerror("Error", "Please enter a vendor name first")
+            return
 
-    def setup_ui(self):
-        central_widget = QWidget()
-        self.setCentralWidget(central_widget)
-        layout = QVBoxLayout(central_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.splitter = QSplitter(Qt.Horizontal)
-        layout.addWidget(self.splitter)
-        self.create_sidebar()
-        self.view = PDFDrawingView(self)
-        self.splitter.addWidget(self.view)
-        self.splitter.setSizes([250, 950])
-        self.table_widget = None
-        self.text_widget = None
-
-    def setup_high_dpi(self):
-        QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-        QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
-        screen = QApplication.primaryScreen()
-        self.dpi = screen.logicalDotsPerInch() if screen else 96
-        self.scale_factor = self.dpi / 96.0
-        font = QApplication.font()
-        font.setPointSizeF(font.pointSizeF() * self.scale_factor)
-        QApplication.setFont(font)
-
-    def create_sidebar(self):
-        sidebar_widget = QWidget()
-        sidebar_layout = QVBoxLayout(sidebar_widget)
-        title_label = QLabel("Pages")
-        title_label.setStyleSheet(f"font-weight: bold; font-size: {int(14 * self.scale_factor)}pt; padding: 5px;")
-        sidebar_layout.addWidget(title_label)
-        self.page_list = QListWidget()
-        self.page_list.setIconSize(QSize(int(120 * self.scale_factor), int(150 * self.scale_factor)))
-        self.page_list.setViewMode(QListWidget.IconMode)
-        self.page_list.setResizeMode(QListWidget.Adjust)
-        self.page_list.setSpacing(int(5 * self.scale_factor))
-        self.page_list.itemClicked.connect(self.page_selected)
-        sidebar_layout.addWidget(self.page_list)
-        self.splitter.addWidget(sidebar_widget)
-
-    def create_statusbar(self):
-        self.status_bar = self.statusBar()
-        self.zoom_label = QLabel("Zoom: 100%")
-        self.page_label = QLabel("Page: -")
-        self.status_bar.addPermanentWidget(self.zoom_label)
-        self.status_bar.addPermanentWidget(self.page_label)
-        self.status_bar.showMessage("Ready - Open a file to start drawing/annotating")
-
-    def update_zoom_status(self):
-        zoom_percent = int(getattr(self.view, 'zoom_factor', 1) * 100)
-        self.zoom_label.setText(f"Zoom: {zoom_percent}%")
-
-    def update_page_status(self):
-        if self.doc:
-            self.page_label.setText(f"Page: {self.current_page + 1}/{len(self.doc)}")
-        else:
-            self.page_label.setText("Page: -")
-
-    def create_toolbar(self):
-        self.toolbar = self.addToolBar("Main Toolbar")
-        self.toolbar.setMovable(False)
-        self.toolbar.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        icon_size = int(32 * self.scale_factor)
-        self.toolbar.setIconSize(QSize(icon_size, icon_size))
-        self.open_action = QAction("📂 Open File", self)
-        self.open_action.setShortcut("Ctrl+O")
-        self.open_action.triggered.connect(self.open_file)
-        self.toolbar.addAction(self.open_action)
-        self.toolbar.addSeparator()
-        self.draw_action = QAction("✏️ Draw", self)
-        self.draw_action.setCheckable(True)
-        self.draw_action.setChecked(False)
-        self.draw_action.toggled.connect(self.toggle_drawing)
-        self.toolbar.addAction(self.draw_action)
-        self.toolbar.addSeparator()
-        tool_label = QLabel("Tool:")
-        tool_label.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.toolbar.addWidget(tool_label)
-        self.tool_combo = QComboBox()
-        self.tool_combo.addItems(["Pen", "Marker", "Highlighter"])
-        self.tool_combo.setMinimumWidth(int(100 * self.scale_factor))
-        self.tool_combo.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.tool_combo.currentTextChanged.connect(self.change_tool)
-        self.toolbar.addWidget(self.tool_combo)
-        color_label = QLabel("Color:")
-        color_label.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.toolbar.addWidget(color_label)
-        self.color_combo = QComboBox()
-        self.color_combo.addItems(["Red", "Blue", "Green", "Yellow", "Purple", "Black", "Custom"])
-        self.color_combo.setMinimumWidth(int(80 * self.scale_factor))
-        self.color_combo.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.color_combo.currentTextChanged.connect(self.change_color)
-        self.toolbar.addWidget(self.color_combo)
-        size_label = QLabel("Size:")
-        size_label.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.toolbar.addWidget(size_label)
-        self.size_combo = QComboBox()
-        self.size_combo.addItems(["Thin", "Medium", "Thick"])
-        self.size_combo.setCurrentText("Medium")
-        self.size_combo.setMinimumWidth(int(80 * self.scale_factor))
-        self.size_combo.setStyleSheet(f"font-size: {int(10 * self.scale_factor)}pt;")
-        self.size_combo.currentTextChanged.connect(self.change_size)
-        self.toolbar.addWidget(self.size_combo)
-        self.toolbar.addSeparator()
-        self.undo_action = QAction("↶ Undo", self)
-        self.undo_action.setShortcut("Ctrl+Z")
-        self.undo_action.triggered.connect(self.undo)
-        self.toolbar.addAction(self.undo_action)
-        self.redo_action = QAction("↷ Redo", self)
-        self.redo_action.setShortcut("Ctrl+Y")
-        self.redo_action.triggered.connect(self.redo)
-        self.toolbar.addAction(self.redo_action)
-        self.clear_action = QAction("🗑️ Clear", self)
-        self.clear_action.triggered.connect(self.clear_annotations)
-        self.toolbar.addAction(self.clear_action)
-        self.toolbar.addSeparator()
-        self.save_image_action = QAction("💾 Save Image", self)
-        self.save_image_action.triggered.connect(self.view.save_as_image)
-        self.toolbar.addAction(self.save_image_action)
-        self.save_pdf_action = QAction("📄 Save PDF", self)
-        self.save_pdf_action.triggered.connect(self.view.save_as_pdf)
-        self.toolbar.addAction(self.save_pdf_action)
-        self.toolbar.addSeparator()
-        self.zoom_in_action = QAction("➕ Zoom In", self)
-        self.zoom_in_action.setShortcut("Ctrl++")
-        self.zoom_in_action.triggered.connect(self.view.zoom_in)
-        self.toolbar.addAction(self.zoom_in_action)
-        self.zoom_out_action = QAction("➖ Zoom Out", self)
-        self.zoom_out_action.setShortcut("Ctrl+-")
-        self.zoom_out_action.triggered.connect(self.view.zoom_out)
-        self.toolbar.addAction(self.zoom_out_action)
-        self.reset_zoom_action = QAction("↺ Reset Zoom", self)
-        self.reset_zoom_action.setShortcut("Ctrl+0")
-        self.reset_zoom_action.triggered.connect(self.view.reset_zoom)
-        self.toolbar.addAction(self.reset_zoom_action)
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        self.toolbar.addWidget(spacer)
-
-    def change_color(self, color_text):
-        color_map = {
-            "Red": Qt.red,
-            "Blue": Qt.blue,
-            "Green": Qt.green,
-            "Yellow": Qt.yellow,
-            "Purple": QColor(128, 0, 128),
-            "Black": Qt.black
-        }
-        if color_text == "Custom":
-            color = QColorDialog.getColor(Qt.red, self, "Select Drawing Color")
-            if color.isValid():
-                self.view.set_pen_color(color)
-        elif color_text in color_map:
-            self.view.set_pen_color(color_map[color_text])
-
-    def change_tool(self, tool):
-        self.view.set_drawing_tool(tool)
-
-    def change_size(self, size_text):
-        size_map = {
-            "Thin": 2.0,
-            "Medium": 5.0,
-            "Thick": 8.0
-        }
-        if size_text in size_map:
-            self.view.set_pen_size(size_map[size_text])
-
-    def toggle_drawing(self, enabled):
-        if enabled:
-            self.view.setDragMode(QGraphicsView.NoDrag)
-            self.status_bar.showMessage("Drawing mode enabled - Click and drag to draw")
-        else:
-            self.view.setDragMode(QGraphicsView.ScrollHandDrag)
-            self.status_bar.showMessage("Pan mode enabled - Drag to move, Ctrl+Wheel to zoom")
-
-    def undo(self):
-        self.view.undo()
-
-    def redo(self):
-        self.view.redo()
-
-    def clear_annotations(self):
-        reply = QMessageBox.question(
-            self, "Clear Annotations",
-            "Are you sure you want to clear all annotations on this page?",
-            QMessageBox.Yes | QMessageBox.No
-        )
-        if reply == QMessageBox.Yes:
-            self.view.clear_annotations()
-            if self.current_page in self.page_annotations:
-                del self.page_annotations[self.current_page]
-
-    def open_file(self):
-        file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Open File",
-            "",
-            "All Supported Files (*.pdf *.png *.jpg *.jpeg *.bmp *.gif *.csv *.psd);;PDF Files (*.pdf);;Image Files (*.png *.jpg *.jpeg *.bmp *.gif);;CSV Files (*.csv);;PSD Files (*.psd);;All Files (*)"
-        )
-        if file_path:
-            mime, _ = mimetypes.guess_type(file_path)
-            ext = os.path.splitext(file_path)[1].lower()
-            if mime == "application/pdf" or ext == ".pdf":
-                self.open_pdf(file_path)
-            elif mime and mime.startswith("image"):
-                self.open_image(file_path)
-            elif ext == ".csv":
-                self.open_csv(file_path)
-            elif ext == ".psd":
-                self.open_psd(file_path)
-            else:
-                QMessageBox.warning(self, "Unsupported Format", "That file type is not supported.")
-
-    # ---- PDF Handler and Logic remains unchanged, just refactored to accept file_path ---- #
-    def open_pdf(self, file_path):
         try:
-            if self.doc:
-                self.doc.close()
-            self.doc = fitz.open(file_path)
-            if len(self.doc) == 0:
-                QMessageBox.warning(self, "Warning", "The PDF file appears to be empty.")
+            combined_df = None
+            combined_images_column = []
+            combined_header_info = {}
+            combined_separated_headers = []
+            first_file = True
+
+            for file_path in file_paths:
+                if file_path.endswith(".csv"):
+                    df_temp = pd.read_csv(file_path)
+                    df_temp = self.clean_and_validate_dataframe(df_temp)
+                    file_type_temp = "csv"
+                elif file_path.endswith(".xlsx"):
+                    file_type_temp = "excel"
+                    df_temp = self.read_excel_with_formulas_evaluated(file_path)
+                    if df_temp is None:
+                        analyzed_df, header_info, separated_headers = self.analyze_excel_structure(file_path)
+                        if analyzed_df is not None:
+                            df_temp = analyzed_df
+                            if first_file:
+                                combined_header_info = header_info
+                                combined_separated_headers = separated_headers
+                        else:
+                            df_temp = pd.read_excel(file_path)
+                            df_temp = self.clean_and_validate_dataframe(df_temp)
+
+                    if df_temp is not None and file_type_temp == "excel":
+                        self.df = df_temp
+                        self.image_counter = 1
+                        self.extract_images_from_excel(file_path)
+                        image_col = self.df.get("Image", [None]*len(self.df))
+                    else:
+                        image_col = [None]*len(df_temp) if df_temp is not None else []
+                else:
+                    messagebox.showerror("Invalid File", f"Unsupported file type: {os.path.basename(file_path)}")
+                    continue
+
+                if df_temp is not None:
+                    if file_type_temp == "excel":
+                        df_temp["Image"] = image_col
+
+                    if combined_df is None:
+                        combined_df = df_temp.copy()
+                        if first_file:
+                            self.file_type = file_type_temp
+                            self.original_column_order = list(df_temp.columns)
+                            combined_header_info = combined_header_info or {}
+                            combined_separated_headers = combined_separated_headers or []
+                            first_file = False
+                    else:
+                        for col in combined_df.columns:
+                            if col not in df_temp.columns:
+                                df_temp[col] = None
+                        for col in df_temp.columns:
+                            if col not in combined_df.columns:
+                                combined_df[col] = None
+                                self.original_column_order.append(col)
+                        
+                        combined_df = pd.concat([combined_df, df_temp], ignore_index=True)
+
+            if combined_df is None or combined_df.empty:
+                messagebox.showerror("Error", "No data to load from selected files.")
                 return
-            self.page_annotations = {}
-            self.current_page = 0
-            self.generate_thumbnails()
-            self.load_page(0)
-            self.page_list.setCurrentRow(0)
-            self.draw_action.setChecked(True)
-            self.toggle_drawing(True)
-            filename = os.path.basename(file_path)
-            self.status_bar.showMessage(f"Opened: {filename} ({len(self.doc)} pages)")
-            self.switch_widget('graphics')
+
+            self.df = combined_df
+            self.file_path = file_paths
+            self.header_info = combined_header_info
+            self.separated_headers = combined_separated_headers
+            self.df = self.clean_and_validate_dataframe(self.df)
+            self.preserve_column_order()
+
+            print(f"✅ {len(file_paths)} file(s) loaded successfully: {len(self.df)} rows, {len(self.df.columns)} columns")
+            print(f"Columns: {list(self.df.columns)}")
+
+            formula_cols = []
+            for col in self.df.columns:
+                if self.df[col].astype(str).str.startswith('=').any():
+                    formula_cols.append(col)
+
+            if formula_cols:
+                print(f"⚠️ Warning: Found formulas in columns: {formula_cols}")
+
+            self.show_enhanced_mapping_ui()
+
         except Exception as e:
-            QMessageBox.critical(self, "Error", f"Could not open PDF file:\n{str(e)}")
-            if self.doc:
-                self.doc.close()
-                self.doc = None
+            messagebox.showerror("Upload Failed", str(e))
 
-    def generate_thumbnails(self):
-        self.page_list.clear()
-        try:
-            for page_num in range(len(self.doc)):
-                page = self.doc.load_page(page_num)
-                zoom = 0.3 * self.scale_factor
-                mat = fitz.Matrix(zoom, zoom)
-                pix = page.get_pixmap(matrix=mat, alpha=False)
-                img_data = pix.samples
-                img = QImage(img_data, pix.width, pix.height, pix.stride, QImage.Format_RGB888)
-                pixmap = QPixmap.fromImage(img)
-                item = QListWidgetItem(QIcon(pixmap), f"Page {page_num + 1}")
-                item.setData(Qt.UserRole, page_num)
-                item.setToolTip(f"Page {page_num + 1}")
-                self.page_list.addItem(item)
-        except Exception as e:
-            QMessageBox.warning(self, "Warning", f"Error generating thumbnails: {str(e)}")
+    def show_enhanced_mapping_ui(self):
+        self.clear_dynamic_frame()
 
-    def load_page(self, page_index):
-        if not self.doc or page_index < 0 or page_index >= len(self.doc):
-            return
-        try:
-            self.save_current_annotations()
-            page = self.doc.load_page(page_index)
-            zoom = 9.0 * self.scale_factor  # or 4.0 for extra high resolution
-            mat = fitz.Matrix(zoom, zoom)
-            pix = page.get_pixmap(matrix=mat, alpha=False)
-            img_data = pix.samples
-            img = QImage(img_data, pix.width, pix.height, pix.stride, QImage.Format_RGB888)
-            pixmap = QPixmap.fromImage(img)
-            self.view.set_pdf_page(pixmap)
-            self.restore_annotations(page_index)
-            self.current_page = page_index
-            self.update_page_status()
-            self.update_zoom_status()
-            self.switch_widget('graphics')
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Error loading page {page_index + 1}: {str(e)}")
+        main_canvas = tk.Canvas(self.dynamic_frame, bg="#fffde7")
+        main_scrollbar = ttk.Scrollbar(self.dynamic_frame, orient="vertical", command=main_canvas.yview)
+        main_scrollable_frame = tk.Frame(main_canvas, bg="#fffde7")
 
-    def save_current_annotations(self):
-        if not self.doc:
-            return
-        annotations = []
-        for item in self.view.scene().items():
-            if isinstance(item, QGraphicsPathItem) and item != self.view.page_item:
-                annotations.append({
-                    'path': item.path(),
-                    'pen': item.pen(),
-                    'brush': item.brush()
-                })
-        if annotations:
-            self.page_annotations[self.current_page] = annotations
-        elif self.current_page in self.page_annotations:
-            del self.page_annotations[self.current_page]
+        main_scrollable_frame.bind(
+            "<Configure>",
+            lambda e: main_canvas.configure(scrollregion=main_canvas.bbox("all"))
+        )
 
-    def restore_annotations(self, page_index):
-        if page_index not in self.page_annotations:
-            return
-        try:
-            annotations = self.page_annotations[page_index]
-            for annotation in annotations:
-                item = self.view.scene().addPath(
-                    annotation['path'],
-                    annotation['pen'],
-                    annotation['brush']
-                )
-                item.setZValue(1)
-                self.view.undo_stack.append(item)
-        except Exception as e:
-            print(f"Error restoring annotations: {e}")
+        main_canvas.create_window((0, 0), window=main_scrollable_frame, anchor="nw")
+        main_canvas.configure(yscrollcommand=main_scrollbar.set)
 
-    def page_selected(self, item):
-        page_index = item.data(Qt.UserRole)
-        if page_index is not None and page_index != self.current_page:
-            self.load_page(page_index)
+        main_scrollbar.pack(side="right", fill="y")
+        main_canvas.pack(side="left", fill="both", expand=True)
 
-    def show_placeholder(self):
-        try:
-            scene = QGraphicsScene()
-            self.view.setScene(scene)
-            font_size = int(16 * self.scale_factor)
-            text_item = scene.addText(
-                "Multi-Format Drawing Application\n\n"
-                "📂 Click 'Open File' to load a document or image\n"
-                "✏️ Use drawing tools to annotate\n"
-                "💾 Save your work as image or PDF\n\n"
-                f"Display Scale: {self.scale_factor:.1f}x",
-                QFont("Arial", font_size)
-            )
-            text_item.setDefaultTextColor(QColor(100, 100, 100))
-            rect = text_item.boundingRect()
-            text_item.setPos(-rect.width() / 2, -rect.height() / 2)
-            scene.setSceneRect(QRectF(-300, -200, 600, 400))
-            self.view.fitInView(scene.sceneRect(), Qt.KeepAspectRatio)
-            self.switch_widget('graphics')
-        except Exception as e:
-            print(f"Error showing placeholder: {e}")
+        def _on_mousewheel(event):
+            main_canvas.yview_scroll(int(-1*(event.delta/120)), "units")
 
-    # ---- New Handlers for Images, CSV, PSD ---- #
-    def switch_widget(self, widget_type):
-        # Remove the right side widget and re-add the appropriate one
-        if self.current_widget_type == widget_type:
-            return
-        if widget_type == 'graphics':
-            idx = self.splitter.indexOf(self.view)
-            if idx == -1:
-                self.splitter.insertWidget(1, self.view)
-            if self.table_widget:
-                self.table_widget.hide()
-            if self.text_widget:
-                self.text_widget.hide()
-            self.view.show()
-            self.draw_action.setEnabled(True)
-            self.tool_combo.setEnabled(True)
-            self.size_combo.setEnabled(True)
-            self.color_combo.setEnabled(True)
-        elif widget_type == 'table' and self.table_widget:
-            idx = self.splitter.indexOf(self.table_widget)
-            if idx == -1:
-                self.splitter.insertWidget(1, self.table_widget)
-            self.table_widget.show()
-            self.view.hide()
-            if self.text_widget:
-                self.text_widget.hide()
-            self.draw_action.setEnabled(False)
-            self.tool_combo.setEnabled(False)
-            self.size_combo.setEnabled(False)
-            self.color_combo.setEnabled(False)
-        elif widget_type == 'text' and self.text_widget:
-            idx = self.splitter.indexOf(self.text_widget)
-            if idx == -1:
-                self.splitter.insertWidget(1, self.text_widget)
-            self.text_widget.show()
-            self.view.hide()
-            if self.table_widget:
-                self.table_widget.hide()
-            self.draw_action.setEnabled(False)
-            self.tool_combo.setEnabled(False)
-            self.size_combo.setEnabled(False)
-            self.color_combo.setEnabled(False)
-        self.current_widget_type = widget_type
+        main_canvas.bind_all("<MouseWheel>", _on_mousewheel)
 
-    def open_image(self, file_path):
-        pixmap = QPixmap(file_path)
-        if pixmap.isNull():
-            QMessageBox.warning(self, "Error", "Could not open image file.")
-            return
-        self.view.set_pdf_page(pixmap)
-        self.doc = None
-        self.page_label.setText("Image")
-        self.status_bar.showMessage(f"Opened: {os.path.basename(file_path)} (Image)")
-        self.page_list.clear()
-        self.switch_widget('graphics')
+        refresh_controls_frame = tk.Frame(main_scrollable_frame, bg="#e3f2fd", relief=tk.RIDGE, bd=2)
+        refresh_controls_frame.pack(fill="x", padx=5, pady=5)
 
-    def open_csv(self, file_path):
-        if pd is None:
-            QMessageBox.warning(self, "Error", "pandas is not installed. Cannot open CSV.")
-            return
-        df = pd.read_csv(file_path)
-        if not hasattr(self, 'table_widget') or self.table_widget is None:
-            self.table_widget = QTableWidget()
-        self.table_widget.setColumnCount(df.shape[1])
-        self.table_widget.setRowCount(df.shape[0])
-        self.table_widget.setHorizontalHeaderLabels(df.columns)
-        for row in range(df.shape[0]):
-            for col in range(df.shape[1]):
-                self.table_widget.setItem(row, col, QTableWidgetItem(str(df.iat[row, col])))
-        self.page_label.setText("CSV")
-        self.status_bar.showMessage(f"Opened: {os.path.basename(file_path)} (CSV Table)")
-        self.page_list.clear()
-        self.switch_widget('table')
+        tk.Label(refresh_controls_frame, text="🔄 Refresh Options",
+                font=("Arial", 12, "bold"), bg="#e3f2fd", fg="#1976d2").pack(pady=5)
 
-    def open_psd(self, file_path):
-        if PSDImage is None:
-            QMessageBox.warning(self, "Error", "psd-tools is not installed. Cannot open PSD.")
-            return
-        psd = PSDImage.open(file_path)
-        img = psd.composite()
-        img = img.convert('RGBA')
-        data = img.tobytes("raw", "RGBA")
-        qimage = QImage(data, img.width, img.height, QImage.Format_RGBA8888)
-        pixmap = QPixmap.fromImage(qimage)
-        self.view.set_pdf_page(pixmap)
-        self.doc = None
-        self.page_label.setText("PSD")
-        self.status_bar.showMessage(f"Opened: {os.path.basename(file_path)} (PSD Image)")
-        self.page_list.clear()
-        self.switch_widget('graphics')
+        refresh_buttons_frame = tk.Frame(refresh_controls_frame, bg="#e3f2fd")
+        refresh_buttons_frame.pack(pady=5)
 
-    def closeEvent(self, event):
-        if self.doc:
-            reply = QMessageBox.question(
-                self, "Close Application",
-                "Do you want to save your annotations before closing?",
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
-            )
-            if reply == QMessageBox.Save:
-                self.view.save_as_pdf()
-                event.accept()
-            elif reply == QMessageBox.Discard:
-                event.accept()
-            else:
-                event.ignore()
+        tk.Button(refresh_buttons_frame, text="🔄 Refresh View", font=("Arial", 10),
+                bg="#2196f3", fg="white", command=self.refresh_current_view).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(refresh_buttons_frame, text="🔄 Reload File(s)", font=("Arial", 10),
+                bg="#ff9800", fg="white", command=self.reload_current_files).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(refresh_buttons_frame, text="🔄 Reset All", font=("Arial", 10),
+                bg="#f44336", fg="white", command=self.refresh_application).pack(side=tk.LEFT, padx=5)
+
+        current_row = 0
+
+        if self.separated_headers:
+            headers_frame = tk.LabelFrame(main_scrollable_frame, text="📋 Detected Headers & Structure",
+                                        font=("Arial", 12, "bold"), bg="#e3f2fd", fg="#1976d2", padx=10, pady=10)
+            headers_frame.pack(fill="x", padx=5, pady=10)
+
+            for i, header_section in enumerate(self.separated_headers):
+                section_frame = tk.Frame(headers_frame, bg="#e3f2fd", relief=tk.RIDGE, bd=1)
+                section_frame.pack(fill="x", pady=5)
+
+                if header_section['type'] == 'section_header':
+                    tk.Label(section_frame, text=f"📂 Section Header: {header_section['content']}",
+                            font=("Arial", 11, "bold"), bg="#e3f2fd", fg="#d32f2f").pack(anchor="w", padx=5, pady=3)
+                elif header_section['type'] == 'column_header':
+                    tk.Label(section_frame, text="📊 Column Headers:",
+                            font=("Arial", 11, "bold"), bg="#e3f2fd", fg="#388e3c").pack(anchor="w", padx=5, pady=3)
+                    headers_text = " | ".join([h for h in header_section['content'] if h])
+                    tk.Label(section_frame, text=headers_text, font=("Arial", 10),
+                            bg="#e3f2fd", fg="#1565c0", wraplength=800).pack(anchor="w", padx=15, pady=2)
+
+            current_row += 1
+
+        quality_frame = tk.LabelFrame(main_scrollable_frame, text="📊 Data Quality Check",
+                                    font=("Arial", 12, "bold"), bg="#e8f5e8", fg="#2e7d32", padx=10, pady=10)
+        quality_frame.pack(fill="x", padx=5, pady=10)
+
+        if self.df is not None:
+            total_rows = len(self.df)
+            total_cols = len(self.df.columns)
+
+            formula_issues = []
+            numeric_issues = []
+
+            for col in self.df.columns:
+                col_values = self.df[col].astype(str)
+                formula_count = sum(1 for val in col_values if val.startswith('='))
+                if formula_count > 0:
+                    formula_issues.append(f"{col}: {formula_count} formulas")
+
+                if any(keyword in col.lower() for keyword in ['price', 'total', 'amount', 'qty']):
+                    non_numeric = sum(1 for val in self.df[col] if pd.isna(val) or val == 0)
+                    if non_numeric > 0:
+                        numeric_issues.append(f"{col}: {non_numeric} missing/zero values")
+
+            info_text = f"📈 Total Rows: {total_rows} | Columns: {total_cols}"
+            if formula_issues:
+                info_text += f" | ⚠️ Formula Issues: {len(formula_issues)}"
+            if numeric_issues:
+                info_text += f" | 🔢 Numeric Issues: {len(numeric_issues)}"
+
+            tk.Label(quality_frame, text=info_text, font=("Arial", 11), bg="#e8f5e8", fg="#2e7d32").pack(pady=5)
+
+            if formula_issues or numeric_issues:
+                issues_text = "Issues found:\n"
+                if formula_issues:
+                    issues_text += "Formula columns: " + ", ".join(formula_issues[:3]) + "\n"
+                if numeric_issues:
+                    issues_text += "Numeric columns: " + ", ".join(numeric_issues[:3])
+
+                tk.Label(quality_frame, text=issues_text, font=("Arial", 9),
+                        bg="#e8f5e8", fg="#d32f2f", wraplength=800).pack(pady=2)
+
+        mapping_frame = tk.LabelFrame(main_scrollable_frame, text="🔗 Map Columns to Master Labels",
+                                    font=("Arial", 12, "bold"), bg="#fffde7", fg="#f57c00", padx=10, pady=10)
+        mapping_frame.pack(fill="both", expand=True, padx=5, pady=10)
+
+        mapping_refresh_frame = tk.Frame(mapping_frame, bg="#fffde7")
+        mapping_refresh_frame.pack(fill="x", pady=(0, 10))
+
+        tk.Button(mapping_refresh_frame, text="🔄 Auto-suggest Mappings", font=("Arial", 9),
+                bg="#9c27b0", fg="white", command=self.auto_suggest_mappings).pack(side="right")
+
+        info_label = tk.Label(mapping_frame,
+                            text="💡 Tip: Data has been cleaned and formulas evaluated",
+                            font=("Arial", 10), bg="#fffde7", fg="#666")
+        info_label.pack(anchor="w", pady=5)
+
+        self.create_mapping_table(mapping_frame)
+
+        button_frame = tk.Frame(main_scrollable_frame, bg="#fffde7")
+        button_frame.pack(pady=15)
+
+        tk.Button(button_frame, text="🔄 Refresh Mapping", font=("Arial", 11),
+                bg="#2196f3", fg="white", command=self.refresh_mapping).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="✓ Validate Mapping", font=("Arial", 11),
+                bg="#ff9800", fg="white", command=self.validate_mapping).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="🎯 Smart Map", font=("Arial", 11),
+                bg="#9c27b0", fg="white", command=self.smart_auto_map).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(button_frame, text="💾 Save Mapped Data", font=("Arial", 12, "bold"),
+                bg="#4caf50", fg="white", command=self.save_mapped_data).pack(side=tk.LEFT, padx=10)
+
+    def reload_current_files(self):
+        if self.file_path:
+            try:
+                current_vendor = self.vendor_name.get()
+                
+                self.df = None
+                self.mapping_vars = {}
+                self.header_info = {}
+                self.separated_headers = []
+                self.original_column_order = []
+                
+                if isinstance(self.file_path, list):
+                    temp_paths = self.file_path.copy()
+                    self.file_path = None
+                    
+                    messagebox.showinfo("Reloading Files", f"Reloading {len(temp_paths)} files...")
+                    
+                    self.process_multiple_files(temp_paths)
+                else:
+                    if os.path.exists(self.file_path):
+                        self.upload_file_internal(self.file_path)
+                    else:
+                        messagebox.showwarning("File Not Found", "Original file not found.")
+                        return
+                
+                self.vendor_name.set(current_vendor)
+                messagebox.showinfo("Files Reloaded", "Files have been reloaded successfully with improved processing!")
+                
+            except Exception as e:
+                messagebox.showerror("Reload Error", f"Error reloading files: {str(e)}")
         else:
-            event.accept()
+            messagebox.showwarning("No Files", "No files to reload.")
 
-def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName("Multi-Format Drawing Application")
-    app.setApplicationVersion("1.0")
-    app.setStyle('Fusion')
-    try:
-        window = PDFDrawingApp()
-        window.show()
-        sys.exit(app.exec_())
-    except Exception as e:
-        print(f"Application error: {e}")
-        sys.exit(1)
+    def process_multiple_files(self, file_paths):
+        try:
+            combined_df = None
+            combined_header_info = {}
+            combined_separated_headers = []
+            first_file = True
+
+            for file_path in file_paths:
+                if file_path.endswith(".csv"):
+                    df_temp = pd.read_csv(file_path)
+                    df_temp = self.clean_and_validate_dataframe(df_temp)
+                    file_type_temp = "csv"
+                elif file_path.endswith(".xlsx"):
+                    file_type_temp = "excel"
+                    df_temp = self.read_excel_with_formulas_evaluated(file_path)
+                    if df_temp is None:
+                        analyzed_df, header_info, separated_headers = self.analyze_excel_structure(file_path)
+                        if analyzed_df is not None:
+                            df_temp = analyzed_df
+                            if first_file:
+                                combined_header_info = header_info
+                                combined_separated_headers = separated_headers
+                        else:
+                            df_temp = pd.read_excel(file_path)
+                            df_temp = self.clean_and_validate_dataframe(df_temp)
+
+                    if df_temp is not None and file_type_temp == "excel":
+                        self.df = df_temp
+                        self.image_counter = 1
+                        self.extract_images_from_excel(file_path)
+                        image_col = self.df.get("Image", [None]*len(self.df))
+                        df_temp["Image"] = image_col
+
+                if df_temp is not None:
+                    if combined_df is None:
+                        combined_df = df_temp.copy()
+                        if first_file:
+                            self.file_type = file_type_temp
+                            self.original_column_order = list(df_temp.columns)
+                            first_file = False
+                    else:
+                        for col in combined_df.columns:
+                            if col not in df_temp.columns:
+                                df_temp[col] = None
+                        for col in df_temp.columns:
+                            if col not in combined_df.columns:
+                                combined_df[col] = None
+                                self.original_column_order.append(col)
+                        
+                        combined_df = pd.concat([combined_df, df_temp], ignore_index=True)
+
+            if combined_df is not None and not combined_df.empty:
+                self.df = combined_df
+                self.file_path = file_paths
+                self.header_info = combined_header_info
+                self.separated_headers = combined_separated_headers
+                self.df = self.clean_and_validate_dataframe(self.df)
+                self.preserve_column_order()
+                self.show_enhanced_mapping_ui()
+            else:
+                messagebox.showerror("Error", "No data could be loaded from the files.")
+
+        except Exception as e:
+            raise e
+
+    def upload_file_internal(self, file_path):
+        try:
+            if file_path.endswith(".csv"):
+                self.df = pd.read_csv(file_path)
+                self.file_type = "csv"
+                self.df = self.clean_and_validate_dataframe(self.df)
+                self.preserve_column_order()
+            elif file_path.endswith(".xlsx"):
+                self.file_type = "excel"
+                self.df = self.read_excel_with_formulas_evaluated(file_path)
+                if self.df is None:
+                    analyzed_df, header_info, separated_headers = self.analyze_excel_structure(file_path)
+                    if analyzed_df is not None:
+                        self.df = analyzed_df
+                        self.header_info = header_info
+                        self.separated_headers = separated_headers
+                    else:
+                        self.df = pd.read_excel(file_path)
+                        self.df = self.clean_and_validate_dataframe(self.df)
+                        self.preserve_column_order()
+                else:
+                    self.header_info = {}
+                    self.separated_headers = []
+                    self.preserve_column_order()
+
+                self.extract_images_from_excel(file_path)
+
+            if self.df is not None and not self.df.empty:
+                print(f"Successfully loaded {len(self.df)} rows and {len(self.df.columns)} columns")
+                print(f"Columns: {list(self.df.columns)}")
+                self.show_enhanced_mapping_ui()
+
+        except Exception as e:
+            raise e
+
+    def auto_suggest_mappings(self):
+        if self.df is None:
+            messagebox.showwarning("No Data", "No data available for auto-suggestion.")
+            return
+
+        try:
+            for col in self.df.columns:
+                if col in self.mapping_vars:
+                    suggested_mapping = self.get_enhanced_smart_mapping_suggestion(col)
+                    self.mapping_vars[col].set(suggested_mapping)
+
+            messagebox.showinfo("Auto-suggestion Complete", "Mappings have been auto-suggested!")
+        except Exception as e:
+            messagebox.showerror("Auto-suggestion Error", f"Error during auto-suggestion: {str(e)}")
+
+    def smart_auto_map(self):
+        if self.df is None:
+            messagebox.showwarning("No Data", "No data available for smart mapping.")
+            return
+
+        try:
+            mapping_suggestions = {}
+            used_master_labels = set()
+
+            for col in self.df.columns:
+                suggestion = self.get_enhanced_smart_mapping_suggestion(col)
+                if suggestion not in used_master_labels:
+                    mapping_suggestions[col] = suggestion
+                    used_master_labels.add(suggestion)
+                else:
+                    mapping_suggestions[col] = col
+
+            for col, suggestion in mapping_suggestions.items():
+                if col in self.mapping_vars:
+                    self.mapping_vars[col].set(suggestion)
+
+            messagebox.showinfo("Smart Mapping Complete",
+                              "Smart mapping applied!\nFormulas have been evaluated and data cleaned.")
+        except Exception as e:
+            messagebox.showerror("Smart Mapping Error", f"Error during smart mapping: {str(e)}")
+
+    def get_enhanced_smart_mapping_suggestion(self, column_name):
+        col_lower = column_name.lower().strip()
+
+        enhanced_patterns = {
+            'Serial Number': [
+                r'^s\.?no\.?', r'^sr\.?no\.?', r'^sl\.?no\.?', r'^serial\.?no\.?',
+                r'^#', r'^no\.?', r'^item\.?no\.?', r'^entry\.?no\.?', r'^sno'
+            ],
+            'Name': [
+                r'name', r'customer', r'client', r'vendor', r'person', r'individual'
+            ],
+            'Email': [
+                r'email', r'e.?mail', r'mail', r'email.?id', r'email.?address'
+            ],
+            'Phone': [
+                r'phone', r'mobile', r'contact', r'tel', r'telephone', r'cell', r'mob'
+            ],
+            'Address': [
+                r'address', r'location', r'addr', r'street', r'city', r'area', r'zone', r'floor'
+            ],
+            'Product': [
+                r'product', r'item', r'article', r'goods', r'description', r'desc',
+                r'particular', r'specification', r'detail', r'model'
+            ],
+            'Category': [
+                r'category', r'type', r'class', r'group', r'dept', r'department', r'kind', r'code'
+            ],
+            'Price': [
+                r'price', r'cost', r'amount', r'value', r'rate', r'total', r'sum',
+                r'rs', r'inr', r'rupees', r'money', r'mrp', r'amt'
+            ],
+            'Date': [
+                r'date', r'created', r'modified', r'timestamp', r'time', r'when'
+            ],
+            'ID': [
+                r'^id', r'ref', r'reference', r'key', r'identifier', r'qty', r'quantity'
+            ],
+            'Image': [
+                r'image', r'img', r'picture', r'photo'
+            ]
+        }
+
+        clean_col = re.sub(r'[^\w]', '', col_lower)
+
+        best_match = column_name
+        best_score = 0
+
+        for master_label, patterns in enhanced_patterns.items():
+            score = 0
+            for pattern in patterns:
+                if re.search(pattern, clean_col):
+                    score += 2
+                elif re.search(pattern, col_lower):
+                    score += 1
+
+            if clean_col in [re.sub(r'[^\w]', '', p) for p in patterns]:
+                score += 3
+
+            if score > best_score:
+                best_score = score
+                best_match = master_label
+
+        return best_match if best_score > 0 else column_name
+
+    def create_mapping_table(self, parent_frame):
+        canvas = tk.Canvas(parent_frame, bg="#fffde7", highlightthickness=0, height=400)
+        scrollbar = ttk.Scrollbar(parent_frame, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        scrollbar.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        map_frame = tk.Frame(canvas, bg="#fffde7")
+        canvas_frame = canvas.create_window((0, 0), window=map_frame, anchor="nw")
+
+        def configure_scroll_region(event):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfig(canvas_frame, width=event.width)
+
+        canvas.bind("<Configure>", configure_scroll_region)
+        map_frame.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        def on_mousewheel(event):
+            canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+
+        canvas.bind_all("<MouseWheel>", on_mousewheel)
+
+        self.mapping_vars = {}
+
+        existing_fields = self.get_existing_fields()
+        combined_labels = list(set(existing_fields + self.master_labels + list(self.df.columns)))
+
+        header_frame = tk.Frame(map_frame, bg="#e0e0e0", relief=tk.RAISED, bd=1)
+        header_frame.pack(fill="x", padx=2, pady=2)
+
+        tk.Label(header_frame, text="Source Column", font=("Arial", 12, "bold"), bg="#e0e0e0", width=25).pack(side="left", padx=5)
+        tk.Label(header_frame, text="Map To", font=("Arial", 12, "bold"), bg="#e0e0e0", width=25).pack(side="left", padx=5)
+        tk.Label(header_frame, text="Sample Data", font=("Arial", 12, "bold"), bg="#e0e0e0", width=30).pack(side="left", padx=5)
+        tk.Label(header_frame, text="Data Type", font=("Arial", 12, "bold"), bg="#e0e0e0", width=15).pack(side="left", padx=5)
+
+        columns_to_display = self.original_column_order if self.original_column_order else list(self.df.columns)
+
+        for idx, col in enumerate(columns_to_display):
+            if col not in self.df.columns:
+                continue
+
+            row_frame = tk.Frame(map_frame, bg="#f9f9f9" if idx % 2 == 0 else "#ffffff", relief=tk.RIDGE, bd=1)
+            row_frame.pack(fill="x", padx=2, pady=1)
+
+            col_label = tk.Label(row_frame, text=f"{col}", font=("Arial", 11, "bold"),
+                               bg=row_frame['bg'], fg="#333", width=25, anchor="w")
+            col_label.pack(side="left", padx=5)
+
+            var = tk.StringVar()
+            suggested_mapping = self.get_smart_mapping_suggestion(col)
+            var.set(suggested_mapping)
+
+            dropdown = ttk.Combobox(row_frame, textvariable=var, values=combined_labels, width=25)
+            dropdown.pack(side="left", padx=5)
+            self.mapping_vars[col] = var
+
+            sample_data = "No data"
+            if len(self.df) > 0:
+                sample_val = self.df[col].iloc[0]
+                if pd.isna(sample_val):
+                    sample_data = "Empty/NaN"
+                else:
+                    sample_data = str(sample_val)
+                    if len(sample_data) > 40:
+                        sample_data = sample_data[:37] + "..."
+
+            sample_label = tk.Label(row_frame, text=sample_data, font=("Arial", 10),
+                                  bg="#f0f0f0", relief=tk.SUNKEN, anchor="w", width=30)
+            sample_label.pack(side="left", padx=5)
+
+            dtype_info = str(self.df[col].dtype)
+            if dtype_info.startswith('float') or dtype_info.startswith('int'):
+                dtype_color = "#4caf50"
+            elif dtype_info == 'object':
+                dtype_color = "#ff9800"
+            else:
+                dtype_color = "#2196f3"
+
+            dtype_label = tk.Label(row_frame, text=dtype_info, font=("Arial", 9),
+                                 bg=dtype_color, fg="white", width=15)
+            dtype_label.pack(side="left", padx=5)
+
+    def refresh_mapping(self):
+        if self.df is not None:
+            self.show_enhanced_mapping_ui()
+            messagebox.showinfo("Refresh Complete", "Mapping interface has been refreshed!")
+        else:
+            messagebox.showwarning("No Data", "Please upload a file first.")
+
+    def validate_mapping(self):
+        mapping_counts = {}
+        for col, var in self.mapping_vars.items():
+            mapped_to = var.get()
+            if mapped_to in mapping_counts:
+                mapping_counts[mapped_to].append(col)
+            else:
+                mapping_counts[mapped_to] = [col]
+
+        conflicts = []
+        unique_fields = ["Serial Number", "ID", "Name", "Email"]
+        for mapped_field, columns in mapping_counts.items():
+            if len(columns) > 1 and mapped_field in unique_fields:
+                conflicts.append(f"Multiple columns ({', '.join(columns)}) mapped to '{mapped_field}'")
+
+        if conflicts:
+            conflict_msg = "Mapping Conflicts Detected:\n\n" + "\n".join(conflicts)
+            conflict_msg += "\n\nPlease ensure unique fields are mapped to only one column."
+            messagebox.showwarning("Mapping Conflicts", conflict_msg)
+            return False
+
+        return True
+
+    def encode_image_column(self, df, image_column):
+        def encode_image(row_index, path):
+            if not isinstance(path, str) or not path.strip():
+                return None
+
+            path = path.strip()
+
+            if os.path.isabs(path):
+                full_path = path
+            else:
+                if isinstance(self.file_path, list):
+                    file_dir = os.path.dirname(self.file_path[0]) if self.file_path else ""
+                else:
+                    file_dir = os.path.dirname(self.file_path) if self.file_path else ""
+                full_path = os.path.join(file_dir, path)
+
+            full_path = os.path.normpath(full_path)
+
+            try:
+                if os.path.exists(full_path) and os.path.isfile(full_path):
+                    with open(full_path, "rb") as f:
+                        encoded = base64.b64encode(f.read()).decode("utf-8")
+                        return encoded
+                else:
+                    print(f"Warning: Image file not found: {full_path}")
+                    return None
+            except Exception as e:
+                print(f"Error encoding image {full_path}: {str(e)}")
+                return None
+
+        df[image_column] = [encode_image(i, path) for i, path in enumerate(df[image_column])]
+        return df
+
+    def save_mapped_data(self):
+        if self.db is None:
+            messagebox.showerror("Database Error", "No database connection available.")
+            return
+
+        if self.df is None or self.df.empty:
+            messagebox.showerror("Error", "No data to save.")
+            return
+
+        vendor = self.vendor_name.get().strip()
+        if not vendor:
+            messagebox.showerror("Error", "Vendor name is required")
+            return
+
+        if not self.validate_mapping():
+            return
+
+        final_mapping = {col: var.get() for col, var in self.mapping_vars.items()}
+        mapped_df = self.df.rename(columns=final_mapping)
+
+        if "Image" in mapped_df.columns:
+            if self.file_type == "excel":
+                pass
+            else:
+                try:
+                    mapped_df = self.encode_image_column(mapped_df, "Image")
+                except Exception as e:
+                    print(f"Warning: Failed to encode some images: {str(e)}")
+
+        try:
+            collection = self.db["te1"]
+            records = mapped_df.to_dict('records')
+
+            for record in records:
+                record['vendor_name'] = vendor
+                if self.header_info:
+                    record['header_info'] = self.header_info
+                if self.separated_headers:
+                    record['separated_headers'] = self.separated_headers
+                if self.original_column_order:
+                    record['original_column_order'] = self.original_column_order
+
+            collection.insert_many(records)
+            self.visible_attributes = []
+
+            success_details = [
+                f"✅ Data successfully saved for vendor '{vendor}'!",
+                f"📊 Records saved: {len(records)}",
+                f"📄 Headers detected: {len(self.separated_headers) if self.separated_headers else 'N/A'}",
+                f"✅ Formula evaluation: Complete",
+                f"✅ Data cleaning: Applied",
+                f"✅ Column order: PRESERVED",
+                "Click 'View Data' to see the records."
+            ]
+
+            messagebox.showinfo("Success", "\n".join(success_details))
+            self.update_vendor_dropdown()
+            self.clear_dynamic_frame()
+
+            success_frame = tk.Frame(self.dynamic_frame, bg="#dff0d8", relief=tk.RIDGE, bd=2)
+            success_frame.pack(fill="x", padx=20, pady=50)
+
+            tk.Label(success_frame, text="✅ Data Successfully Saved!",
+                    font=("Arial", 16, "bold"), bg="#dff0d8", fg="#3c763d").pack(pady=10)
+
+            details_text = f"Vendor: {vendor}\nRecords: {len(records)}"
+            if self.separated_headers:
+                details_text += f"\nHeader Sections: {len(self.separated_headers)}"
+
+            tk.Label(success_frame, text=details_text, font=("Arial", 12),
+                    bg="#dff0d8", fg="#3c763d").pack(pady=5)
+
+            tk.Label(success_frame, text="Data has been cleaned and formulas evaluated properly.",
+                    font=("Arial", 11), bg="#dff0d8", fg="#666").pack(pady=5)
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to save data:\n{e}")
+
+    def show_attribute_visibility_popup(self):
+        if self.db is None:
+            messagebox.showerror("Database Error", "No database connection available.")
+            return
+
+        vendor = self.vendor_name.get().strip()
+        if not vendor:
+            messagebox.showerror("Error", "Please select a vendor first")
+            return
+
+        popup = tk.Toplevel(self.root)
+        popup.title("Select Visible Attributes")
+        popup.geometry("450x550")
+        popup.grab_set()
+        popup.configure(bg="#f5f5f5")
+
+        header_frame = tk.Frame(popup, bg="#f5f5f5")
+        header_frame.pack(fill="x", padx=10, pady=5)
+
+        tk.Label(header_frame, text="Select attributes to display:",
+                font=("Arial", 12, "bold"), bg="#f5f5f5").pack(side="left")
+
+        tk.Button(header_frame, text="🔄 Refresh", font=("Arial", 10),
+                bg="#2196f3", fg="white",
+                command=lambda: self.refresh_attribute_popup(popup, vendor)).pack(side="right")
+
+        container = tk.Frame(popup, bg="#f5f5f5")
+        container.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
+
+        canvas = tk.Canvas(container, bg="#f5f5f5", highlightthickness=0)
+        scrollbar = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas, bg="#f5f5f5")
+
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        try:
+            collection = self.db["te1"]
+            attributes = set()
+            for record in collection.find({"vendor_name": vendor}):
+                for key in record.keys():
+                    if key not in ['_id', 'vendor_name', 'extracted_vendor_details',
+                                 'header_info', 'separated_headers', 'original_column_order']:
+                        attributes.add(key)
+
+            filtered_attributes = [attr for attr in attributes
+                                 if not attr.startswith('_') and
+                                 not attr.endswith('_info') and
+                                 not attr in ['header_info', 'separated_headers', 'original_column_order']]
+
+            preferred_order = ['Serial Number', 'Product', 'Price', 'Quantity', 'Category', 'Date']
+            ordered_attributes = []
+
+            for col in preferred_order:
+                if col in filtered_attributes:
+                    ordered_attributes.append(col)
+
+            for attr in sorted(filtered_attributes):
+                if attr not in preferred_order:
+                    ordered_attributes.append(attr)
+
+            attributes = ordered_attributes
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to fetch attributes: {str(e)}")
+            attributes = []
+
+        self.attribute_visibility = {}
+
+        for attr in attributes:
+            if not self.visible_attributes:
+                is_visible = True
+            else:
+                is_visible = attr in self.visible_attributes
+
+            var = tk.BooleanVar(value=is_visible)
+            cb = tk.Checkbutton(scrollable_frame, text=attr, variable=var,
+                              anchor="w", font=("Arial", 11), bg="#f5f5f5")
+            cb.pack(fill="x", padx=5, pady=2)
+            self.attribute_visibility[attr] = var
+
+        btn_frame_top = tk.Frame(popup, bg="#f5f5f5")
+        btn_frame_top.pack(pady=5)
+
+        tk.Button(btn_frame_top, text="Select All", bg="#2196f3", fg="white",
+                command=lambda: self.set_all_visibility(True)).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(btn_frame_top, text="Deselect All", bg="#ff9800", fg="white",
+                command=lambda: self.set_all_visibility(False)).pack(side=tk.LEFT, padx=5)
+
+        btn_frame = tk.Frame(popup, bg="#f5f5f5")
+        btn_frame.pack(pady=10)
+
+        tk.Button(btn_frame, text="Apply Visibility", bg="#4caf50", fg="white",
+                command=lambda: self.save_visibility_and_refresh(popup)).pack(side=tk.LEFT, padx=10)
+
+        tk.Button(btn_frame, text="Cancel", bg="#f44336", fg="white",
+                command=popup.destroy).pack(side=tk.LEFT, padx=10)
+
+    def refresh_attribute_popup(self, popup, vendor):
+        popup.destroy()
+        self.show_attribute_visibility_popup()
+
+    def set_all_visibility(self, visible):
+        for var in self.attribute_visibility.values():
+            var.set(visible)
+
+    def save_visibility_and_refresh(self, popup):
+        self.visible_attributes = [attr for attr, var in self.attribute_visibility.items() if var.get()]
+        popup.destroy()
+        self.display_data_from_db()
+
+    def is_valid_image_value(self, value):
+        if value is None:
+            return False
+
+        if isinstance(value, str):
+            lower_val = value.lower().strip()
+            if lower_val in ['', 'none', 'null', 'nan', 'n/a', 'na']:
+                return False
+            if len(value) < 10:
+                return False
+            try:
+                base64.b64decode(value)
+                return True
+            except:
+                return False
+
+        if pd.isna(value):
+            return False
+
+        if isinstance(value, (dict, list)) and len(value) == 0:
+            return False
+
+        return True
+
+    def display_data_from_db(self):
+        if self.db is None:
+            messagebox.showerror("Database Error", "No database connection available.")
+            return
+
+        self.clear_dynamic_frame()
+
+        vendor = self.vendor_name.get().strip()
+        if not vendor:
+            messagebox.showerror("Error", "Please enter a vendor name first.")
+            return
+
+        try:
+            collection = self.db["te1"]
+            records = list(collection.find({"vendor_name": vendor}))
+
+            if not records:
+                self.show_no_data_message(vendor)
+                return
+
+            self.create_clean_data_display(records, vendor)
+
+        except Exception as e:
+            messagebox.showerror("Error", f"Failed to fetch data:\n{e}")
+
+    def show_no_data_message(self, vendor):
+        no_data_frame = tk.Frame(self.dynamic_frame, bg="#fff8e1")
+        no_data_frame.pack(fill="both", expand=True, padx=20, pady=50)
+
+        tk.Label(no_data_frame, text=f"No data found for vendor '{vendor}'",
+                font=("Arial", 14), bg="#fff8e1").pack(pady=20)
+
+        refresh_frame = tk.Frame(no_data_frame, bg="#fff8e1")
+        refresh_frame.pack(pady=10)
+
+        tk.Button(refresh_frame, text="🔄 Refresh Data", font=("Arial", 12),
+                bg="#2196f3", fg="white", command=self.display_data_from_db).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(refresh_frame, text="🔄 Reload Vendors", font=("Arial", 12),
+                bg="#ff9800", fg="white", command=self.update_vendor_dropdown).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(refresh_frame, text="📤 Upload New File", font=("Arial", 12),
+                bg="#4caf50", fg="white", command=self.upload_file).pack(side=tk.LEFT, padx=5)
+
+    def create_clean_data_display(self, records, vendor):
+        sample_record = records[0] if records else {}
+
+        if 'original_column_order' in sample_record:
+            saved_column_order = sample_record['original_column_order']
+            available_columns = set(sample_record.keys()) - {'_id', 'vendor_name', 'header_info',
+                                                           'separated_headers', 'original_column_order'}
+            ordered_columns = []
+
+            for col in saved_column_order:
+                if col in available_columns:
+                    ordered_columns.append(col)
+                    available_columns.remove(col)
+
+            ordered_columns.extend(sorted(available_columns))
+
+            if not self.visible_attributes:
+                self.visible_attributes = ordered_columns
+        else:
+            if not self.visible_attributes:
+                self.visible_attributes = [key for key in records[0].keys()
+                                         if key not in ['_id', 'vendor_name', 'header_info',
+                                                       'separated_headers', 'original_column_order']]
+
+        data_container = tk.Frame(self.dynamic_frame, bg="#fff8e1")
+        data_container.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        header_frame = tk.Frame(data_container, bg="#2196f3", pady=10)
+        header_frame.pack(fill=tk.X, pady=(0, 10))
+
+        title_frame = tk.Frame(header_frame, bg="#2196f3")
+        title_frame.pack(fill=tk.X, padx=10)
+
+        tk.Label(title_frame, text=f"📊 Data Table: {vendor}",
+                font=("Arial", 16, "bold"), bg="#2196f3", fg="white").pack(side=tk.LEFT)
+
+        tk.Label(title_frame, text=f"({len(records)} records, {len(self.visible_attributes)} columns)",
+                font=("Arial", 12), bg="#2196f3", fg="white").pack(side=tk.LEFT, padx=20)
+
+        status_text = "✅ Formulas Evaluated & Data Cleaned"
+        tk.Label(title_frame, text=status_text,
+                font=("Arial", 11), bg="#2196f3", fg="yellow").pack(side=tk.RIGHT, padx=10)
+
+        controls_frame = tk.Frame(header_frame, bg="#2196f3")
+        controls_frame.pack(fill=tk.X, padx=10, pady=(10, 0))
+
+        tk.Button(controls_frame, text="🔄 Refresh", font=("Arial", 10),
+                bg="white", fg="#2196f3", command=self.display_data_from_db).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(controls_frame, text="⚙️ Select Columns", font=("Arial", 10),
+                bg="white", fg="#2196f3", command=self.show_attribute_visibility_popup).pack(side=tk.LEFT, padx=5)
+
+        tk.Button(controls_frame, text="📤 Upload New", font=("Arial", 10),
+                bg="white", fg="#2196f3", command=self.upload_file).pack(side=tk.LEFT, padx=5)
+
+        self.create_fixed_data_table(records, data_container)
+
+    def create_fixed_data_table(self, records, container):
+        table_frame = tk.Frame(container, bg="#fff8e1", relief=tk.RIDGE, bd=2)
+        table_frame.pack(fill=tk.BOTH, expand=True)
+
+        canvas = tk.Canvas(table_frame, bg="white", highlightthickness=0)
+        v_scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=canvas.yview)
+        h_scrollbar = ttk.Scrollbar(table_frame, orient="horizontal", command=canvas.xview)
+
+        canvas.configure(yscrollcommand=v_scrollbar.set, xscrollcommand=h_scrollbar.set)
+
+        v_scrollbar.pack(side="right", fill="y")
+        h_scrollbar.pack(side="bottom", fill="x")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        table_content_frame = tk.Frame(canvas, bg="white")
+        canvas_window = canvas.create_window((0, 0), window=table_content_frame, anchor="nw")
+
+        def configure_scroll_region(event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            content_width = table_content_frame.winfo_reqwidth()
+            canvas_width = canvas.winfo_width()
+
+            if content_width > canvas_width:
+                canvas.itemconfig(canvas_window, width=content_width)
+            else:
+                canvas.itemconfig(canvas_window, width=canvas_width)
+
+        table_content_frame.bind("<Configure>", configure_scroll_region)
+        canvas.bind("<Configure>", configure_scroll_region)
+
+        def on_mousewheel(event):
+            canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+
+        def on_shift_mousewheel(event):
+            canvas.xview_scroll(int(-1*(event.delta/120)), "units")
+
+        canvas.bind_all("<MouseWheel>", on_mousewheel)
+        canvas.bind_all("<Shift-MouseWheel>", on_shift_mousewheel)
+
+        self.create_table_grid(table_content_frame, records)
+
+    def create_table_grid(self, parent, records):
+        header_frame = tk.Frame(parent, bg="white")
+        header_frame.pack(fill="x", pady=2)
+
+        col_width = 150
+
+        for col_idx, header in enumerate(self.visible_attributes):
+            header_cell = tk.Frame(header_frame, bg="#fbc02d", relief=tk.RIDGE, bd=1,
+                                 width=col_width, height=40)
+            header_cell.pack(side="left", padx=1)
+            header_cell.pack_propagate(False)
+
+            tk.Label(header_cell, text=str(header), font=("Arial", 11, "bold"),
+                    bg="#fbc02d", fg="white", wraplength=140).pack(expand=True)
+
+        for row_idx, record in enumerate(records):
+            row_frame = tk.Frame(parent, bg="white")
+            row_frame.pack(fill="x", pady=1)
+
+            row_bg = "#f9f9f9" if row_idx % 2 == 0 else "white"
+
+            for col_idx, header in enumerate(self.visible_attributes):
+                value = record.get(header, "")
+
+                cell_frame = tk.Frame(row_frame, bg=row_bg, relief=tk.RIDGE, bd=1,
+                                    width=col_width, height=60)
+                cell_frame.pack(side="left", padx=1)
+                cell_frame.pack_propagate(False)
+
+                if header == "Image":
+                    self.display_image_cell_fixed(cell_frame, value, row_idx, col_idx)
+                else:
+                    self.display_text_cell_fixed(cell_frame, value, row_bg)
+
+    def display_text_cell_fixed(self, cell_frame, value, bg_color):
+        if pd.isna(value) or value is None:
+            text = ""
+        elif isinstance(value, (int, float)):
+            if value == 0:
+                text = "0"
+            else:
+                text = str(value)
+        else:
+            text = str(value)
+
+        if len(text) > 80:
+            text = text[:77] + "..."
+
+        if len(str(value)) > 80:
+            text_widget = tk.Text(cell_frame, font=("Arial", 9), bg=bg_color,
+                                wrap=tk.WORD, height=3, width=18)
+            text_widget.pack(fill="both", expand=True, padx=2, pady=2)
+            text_widget.insert("1.0", str(value))
+            text_widget.config(state="disabled")
+        else:
+            text_label = tk.Label(cell_frame, text=text, font=("Arial", 9),
+                                bg=bg_color, wraplength=140, justify="left")
+            text_label.pack(fill="both", expand=True, padx=2, pady=2)
+
+    def display_image_cell_fixed(self, cell_frame, image_data, row_idx, col_idx):
+        try:
+            if not self.is_valid_image_value(image_data):
+                no_img_label = tk.Label(cell_frame, text="No Image",
+                                      font=("Arial", 9), fg="gray", bg=cell_frame['bg'])
+                no_img_label.pack(expand=True)
+                return
+
+            images = []
+            if isinstance(image_data, dict):
+                valid_images = {k: v for k, v in image_data.items()
+                              if self.is_valid_image_value(v)}
+                images = list(valid_images.items())
+            elif isinstance(image_data, list):
+                images = [(f"image_{i}", img) for i, img in enumerate(image_data)
+                         if self.is_valid_image_value(img)]
+            elif isinstance(image_data, str) and len(image_data) > 10:
+                if self.is_valid_image_value(image_data):
+                    images = [("image", image_data)]
+
+            if not images:
+                no_img_label = tk.Label(cell_frame, text="No Valid Images",
+                                      font=("Arial", 9), fg="gray", bg=cell_frame['bg'])
+                no_img_label.pack(expand=True)
+                return
+
+            self.tree_image_data[(row_idx, col_idx)] = images
+
+            img_name, img_data = images[0]
+
+            try:
+                image_bytes = base64.b64decode(img_data)
+                image = Image.open(BytesIO(image_bytes))
+                image.thumbnail((60, 60), Image.LANCZOS)
+                photo = ImageTk.PhotoImage(image)
+
+                img_label = tk.Label(cell_frame, image=photo, cursor="hand2", bg=cell_frame['bg'])
+                img_label.image = photo
+                img_label.pack(pady=2)
+
+                img_label.bind("<Button-1>", lambda e, r=row_idx, c=col_idx: self.show_all_images(r, c))
+
+                if len(images) > 1:
+                    count_label = tk.Label(cell_frame, text=f"({len(images)} images)",
+                                         font=("Arial", 8), fg="blue", bg=cell_frame['bg'])
+                    count_label.pack()
+                else:
+                    click_label = tk.Label(cell_frame, text="Click to view",
+                                         font=("Arial", 8), fg="blue", bg=cell_frame['bg'])
+                    click_label.pack()
+
+            except Exception as img_error:
+                error_label = tk.Label(cell_frame, text="Image Load Error",
+                                     font=("Arial", 8), fg="red", bg=cell_frame['bg'])
+                error_label.pack(expand=True)
+
+        except Exception as e:
+            error_label = tk.Label(cell_frame, text="Cell Error")
+            error_label.pack(expand=True)
+
+    def show_all_images(self, row_idx, col_idx):
+        images = self.tree_image_data.get((row_idx, col_idx), [])
+        if not images:
+            messagebox.showinfo("No Images", "No images to display.")
+            return
+
+        popup = tk.Toplevel(self.root)
+        popup.title("Image Viewer")
+        popup.geometry("800x600")
+        popup.configure(bg="#f0f0f0")
+
+        header_frame = tk.Frame(popup, bg="#f0f0f0")
+        header_frame.pack(fill="x", padx=10, pady=5)
+
+        tk.Label(header_frame, text=f"Images ({len(images)} total)",
+                font=("Arial", 14, "bold"), bg="#f0f0f0").pack(side="left")
+
+        main_frame = tk.Frame(popup, bg="#f0f0f0")
+        main_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
+
+        canvas = tk.Canvas(main_frame, bg="#f0f0f0")
+        scrollbar = ttk.Scrollbar(main_frame, orient="vertical", command=canvas.yview)
+        scrollable_frame = tk.Frame(canvas, bg="#f0f0f0")
+
+        scrollable_frame.bind(
+            "<Configure>",
+            lambda e: canvas.configure(scrollregion=canvas.bbox("all"))
+        )
+
+        canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+
+        for idx, (img_name, img_data) in enumerate(images):
+            try:
+                img_frame = tk.Frame(scrollable_frame, bg="white", relief=tk.RIDGE, bd=2)
+                img_frame.pack(fill=tk.X, padx=10, pady=5)
+
+                tk.Label(img_frame, text=f"Image {idx + 1}: {img_name}",
+                        font=("Arial", 12, "bold"), bg="white").pack(pady=5)
+
+                image_bytes = base64.b64decode(img_data)
+                image = Image.open(BytesIO(image_bytes))
+                original_size = image.size
+
+                max_size = 500
+                if image.width > max_size or image.height > max_size:
+                    image.thumbnail((max_size, max_size), Image.LANCZOS)
+
+                photo = ImageTk.PhotoImage(image)
+
+                img_label = tk.Label(img_frame, image=photo, bg="white")
+                img_label.image = photo
+                img_label.pack(pady=5)
+
+                info_text = f"Original Size: {original_size[0]}x{original_size[1]}"
+                if image.size != original_size:
+                    info_text += f" (Displayed: {image.size[0]}x{image.size[1]})"
+
+                tk.Label(img_frame, text=info_text, font=("Arial", 9),
+                        bg="white", fg="gray").pack(pady=2)
+
+            except Exception as e:
+                error_frame = tk.Frame(scrollable_frame, bg="white", relief=tk.RIDGE, bd=2)
+                error_frame.pack(fill=tk.X, padx=10, pady=5)
+
+                tk.Label(error_frame, text=f"Error loading image {idx + 1}: {img_name}",
+                        font=("Arial", 10, "bold"), bg="white", fg="red").pack(pady=5)
+
+                tk.Label(error_frame, text=f"Error: {str(e)}", font=("Arial", 9),
+                        bg="white", fg="red").pack(pady=2)
+
+        def on_popup_mousewheel(event):
+            canvas.yview_scroll(int(-1*(event.delta/120)), "units")
+
+        canvas.bind_all("<MouseWheel>", on_popup_mousewheel)
+
+        tk.Button(popup, text="Close", command=popup.destroy,
+                bg="#f44336", fg="white", font=("Arial", 11)).pack(pady=10)
+
+    def show_refresh_success_message(self):
+        self.clear_dynamic_frame()
+
+        success_frame = tk.Frame(self.dynamic_frame, bg="#dff0d8", relief=tk.RIDGE, bd=2)
+        success_frame.pack(fill="x", padx=20, pady=50)
+
+        tk.Label(success_frame, text="🔄 Application Refreshed Successfully!",
+                font=("Arial", 16, "bold"), bg="#dff0d8", fg="#3c763d").pack(pady=15)
+
+        status_text = "✅ ENHANCED: Multiple file upload support\n✅ ENHANCED: Formula evaluation improved\n✅ ENHANCED: Data cleaning enhanced\n✅ ENHANCED: Column order preserved"
+        tk.Label(success_frame, text=status_text,
+                font=("Arial", 12), bg="#dff0d8", fg="#3c763d").pack(pady=5)
+
+    def extract_images_from_excel(self, file_path):
+        try:
+            wb = load_workbook(file_path)
+            ws = wb.active
+
+            image_list = [None] * len(self.df)
+            row_images = {}
+
+            for img in ws._images:
+                row_idx = img.anchor._from.row + 1
+                img_name = f"{self.image_counter_prefix}{self.image_counter}"
+                self.image_counter += 1
+
+                img_data = img._data()
+                encoded = base64.b64encode(img_data).decode("utf-8")
+
+                if row_idx not in row_images:
+                    row_images[row_idx] = {}
+
+                row_images[row_idx][img_name] = encoded
+
+            for idx in range(len(self.df)):
+                excel_row = idx + 2
+                if excel_row in row_images:
+                    image_list[idx] = row_images[excel_row]
+
+            self.df["Image"] = image_list
+
+        except Exception as e:
+            messagebox.showerror("Image Extraction Error", f"Failed to extract images: {str(e)}")
+
+    def get_existing_fields(self):
+        try:
+            if self.db is None:
+                return []
+            collection = self.db["te1"]
+            sample = collection.find_one()
+            if sample:
+                return [k for k in sample.keys() if k not in ['_id', 'vendor_name']]
+        except:
+            pass
+        return []
+
+    def get_smart_mapping_suggestion(self, column_name):
+        col_lower = column_name.lower().strip()
+
+        mapping_patterns = {
+            'Name': ['name', 'customer_name', 'client_name', 'vendor_name', 'full_name'],
+            'Email': ['email', 'email_id', 'e_mail', 'mail', 'email_address'],
+            'Phone': ['phone', 'mobile', 'contact', 'tel', 'telephone', 'cell', 'phone_number'],
+            'Address': ['address', 'location', 'addr', 'street', 'city', 'floor', 'zone'],
+            'Product': ['product', 'item', 'article', 'goods', 'merchandise', 'description'],
+            'Category': ['category', 'type', 'class', 'group', 'dept', 'department'],
+            'Price': ['price', 'cost', 'amount', 'value', 'rate', 'unit_price', 'total'],
+            'Date': ['date', 'created', 'modified', 'timestamp', 'time'],
+            'ID': ['id', 'code', 'ref', 'reference', 'key']
+        }
+
+        clean_col = re.sub(r'[^\w]', '', col_lower)
+
+        for master_label, patterns in mapping_patterns.items():
+            for pattern in patterns:
+                if clean_col == pattern or pattern in clean_col:
+                    return master_label
+
+        return column_name
+
+    def extract_numeric_value(self, value):
+        if pd.isna(value) or value is None:
+            return None
+
+        try:
+            return float(value)
+        except (ValueError, TypeError):
+            pass
+
+        if isinstance(value, str):
+            if value.startswith('='):
+                print(f"Warning: Formula not evaluated: {value}")
+                return None
+
+            cleaned = re.sub(r'[^\d\.]', '', value)
+            if cleaned:
+                try:
+                    return float(cleaned)
+                except ValueError:
+                    pass
+
+        return None
+
+    def calculate_total_values(self, df):
+        try:
+            for col in df.columns:
+                col_lower = str(col).lower()
+                if any(kw in col_lower for kw in ['total', 'amount', 'amt', 'value', 'sum']):
+                    valid_numeric = df[col].apply(lambda x: isinstance(x, (int, float)) and not pd.isna(x))
+                    if valid_numeric.sum() > len(df) * 0.8:
+                        continue
+
+                    qty_col = None
+                    price_col = None
+
+                    for other_col in df.columns:
+                        other_lower = str(other_col).lower()
+                        if any(kw in other_lower for kw in ['qty', 'quantity', 'area', 'sqft', 'sft']):
+                            qty_col = other_col
+                        elif any(kw in other_lower for kw in ['price', 'rate', 'mrp', 'cost', 'unit']):
+                            price_col = other_col
+
+                    if qty_col and price_col:
+                        calculated_totals = []
+                        for _, row in df.iterrows():
+                            qty_val = self.extract_numeric_value(row[qty_col])
+                            price_val = self.extract_numeric_value(row[price_col])
+
+                            if qty_val is not None and price_val is not None:
+                                calculated_totals.append(qty_val * price_val)
+                            else:
+                                existing = self.extract_numeric_value(row[col])
+                                calculated_totals.append(existing if existing is not None else 0)
+
+                        df[col] = calculated_totals
+
+        except Exception as e:
+            print(f"Error in total calculation: {str(e)}")
+
+        return df
+
+    def preserve_column_order(self):
+        if self.df is not None and not self.df.empty:
+            self.original_column_order = list(self.df.columns)
+
+    def analyze_excel_structure(self, file_path):
+        try:
+            wb = load_workbook(file_path, data_only=True)
+            ws = wb.active
+
+            data_rows = []
+            for row in ws.iter_rows(values_only=True):
+                data_rows.append(list(row) if row else [])
+
+            data_rows = [row for row in data_rows if any(cell for cell in row if cell is not None and str(cell).strip())]
+
+            if not data_rows:
+                return None, {}, []
+
+            header_info, separated_headers, data_start_row = self.detect_excel_structure(data_rows)
+
+            if data_start_row < len(data_rows) and 'column_headers' in header_info:
+                headers = header_info['column_headers']['headers']
+                data_rows_only = data_rows[data_start_row:]
+
+                clean_data = []
+                max_cols = len(headers)
+
+                for row in data_rows_only:
+                    if any(cell for cell in row if cell is not None and str(cell).strip()):
+                        if len(row) < max_cols:
+                            row.extend([None] * (max_cols - len(row)))
+                        elif len(row) > max_cols:
+                            row = row[:max_cols]
+                        clean_data.append(row)
+
+                if clean_data:
+                    df = pd.DataFrame(clean_data, columns=headers)
+                    df = df.dropna(how='all')
+                    df = self.clean_and_validate_dataframe(df)
+                    return df, header_info, separated_headers
+
+            return None, header_info, separated_headers
+
+        except Exception as e:
+            return None, {}, []
+
+    def detect_excel_structure(self, data_rows):
+        separated_headers = []
+        header_info = {}
+        data_start_row = 0
+
+        patterns = {
+            'serial': [r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^#', r'^no\.?'],
+            'description': [r'^desc', r'^item', r'^product', r'^particular', r'^specification'],
+            'quantity': [r'^qty', r'^quantity', r'^area', r'^unit'],
+            'price': [r'^price', r'^cost', r'^rate', r'^amount', r'^total', r'^rs', r'^inr']
+        }
+
+        for i, row in enumerate(data_rows):
+            if self.is_excel_section_header(row):
+                section_name = str(row[0]).strip()
+                separated_headers.append({
+                    'type': 'section_header',
+                    'content': section_name,
+                    'row_index': i,
+                    'original_row': row
+                })
+                header_info[f'section_{i}'] = {
+                    'type': 'section_header',
+                    'name': section_name,
+                    'row_index': i
+                }
+
+            elif self.is_excel_header_row(row, patterns):
+                clean_headers = []
+                for cell in row:
+                    if cell is not None and str(cell).strip():
+                        clean_headers.append(str(cell).strip())
+                    else:
+                        clean_headers.append("")
+
+                separated_headers.append({
+                    'type': 'column_header',
+                    'content': clean_headers,
+                    'row_index': i,
+                    'original_row': row
+                })
+
+                header_info['column_headers'] = {
+                    'headers': clean_headers,
+                    'row_index': i
+                }
+
+                data_start_row = i + 1
+                break
+
+            elif self.is_excel_data_row(row):
+                if i > 0:
+                    prev_row = data_rows[i-1]
+                    clean_headers = []
+                    for cell in prev_row:
+                        if cell is not None and str(cell).strip():
+                            clean_headers.append(str(cell).strip())
+                        else:
+                            clean_headers.append(f"Column_{len(clean_headers)}")
+
+                    header_info['column_headers'] = {
+                        'headers': clean_headers,
+                        'row_index': i-1
+                    }
+
+                data_start_row = i
+                break
+            else:
+                max_cols = len(row)
+                clean_headers = [f"Column_{j}" for j in range(max_cols)]
+                header_info['column_headers'] = {
+                    'headers': clean_headers,
+                    'row_index': -1
+                }
+                data_start_row = 0
+                break
+
+        return header_info, separated_headers, data_start_row
+
+    def is_excel_section_header(self, row):
+        if not row:
+            return False
+
+        first_cell = str(row[0]).strip() if row[0] is not None else ""
+        if not first_cell or len(first_cell) < 3:
+            return False
+
+        non_empty = len([cell for cell in row if cell is not None and str(cell).strip()])
+        return non_empty <= 2 and not self.is_excel_data_row(row)
+
+    def is_excel_header_row(self, row, patterns):
+        if not row:
+            return False
+
+        text_cells = [str(cell).lower().strip() for cell in row if cell is not None and str(cell).strip()]
+        if len(text_cells) < 2:
+            return False
+
+        header_matches = 0
+        for cell_text in text_cells:
+            clean_text = re.sub(r'[^\w]', '', cell_text)
+            for category, pattern_list in patterns.items():
+                for pattern in pattern_list:
+                    if re.match(pattern, clean_text):
+                        header_matches += 1
+                        break
+
+        return header_matches >= 3
+
+    def is_excel_data_row(self, row):
+        if not row or len([cell for cell in row if cell is not None and str(cell).strip()]) < 2:
+            return False
+
+        numeric_count = 0
+        for cell in row:
+            if cell is not None:
+                try:
+                    float(str(cell))
+                    numeric_count += 1
+                except (ValueError, TypeError):
+                    pass
+
+        return numeric_count >= 2
+
+    def update_vendor_dropdown(self, event=None):
+        try:
+            if self.db is None:
+                return
+
+            collection = self.db["te1"]
+            vendors = collection.distinct("vendor_name")
+            vendors = [v for v in vendors if v]
+            self.vendor_combo['values'] = sorted(vendors)
+
+        except Exception as e:
+            print(f"Error updating vendor dropdown: {e}")
+
+    def clear_dynamic_frame(self):
+        for widget in self.dynamic_frame.winfo_children():
+            widget.destroy()
+        self.tree_image_data = {}
+
 
 if __name__ == "__main__":
-    main()
+    root = tk.Tk()
+    app = EnhancedVendorApp(root)
+    root.mainloop()

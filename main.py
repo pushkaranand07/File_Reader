@@ -833,6 +833,52 @@ async def upload_excel(
             detail=f"Internal server error: {str(e)}"
         )
 
+def standardize_record_format(record: dict) -> dict:
+    """
+    Standardize the record format to include only allowed fields with proper mapping.
+    """
+    allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
+    standardized = {field: "n/a" for field in allowed_fields}
+    
+    # Field mapping for common variations
+    field_mappings = {
+        'rate': ['rate', 'price', 'unit_price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_'],
+        'total': ['total', 'amount', 'total_amount', 'final_amount', 'net_amount', 'estimated_total', 'actual_total'],
+        'quantity': ['qty', 'quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
+        'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
+        'specification': ['spec', 'specification', 'details', 'technical_details'],
+        'brand': ['brand', 'make', 'manufacturer', 'company'],
+        'unit': ['unit', 'uom', 'measurement', 'units']
+    }
+    
+    # Process each field in the input record
+    for key, value in record.items():
+        key_lower = key.lower().replace('_', '').replace(' ', '')
+        assigned = False
+        
+        # Check if key directly matches an allowed field
+        if key_lower in [f.lower() for f in allowed_fields]:
+            standardized[next(f for f in allowed_fields if f.lower() == key_lower)] = value or "n/a"
+            continue
+            
+        # Check mapped fields
+        for std_field, variations in field_mappings.items():
+            if any(var.lower().replace('_', '').replace(' ', '') == key_lower for var in variations):
+                standardized[std_field] = value or "n/a"
+                assigned = True
+                break
+                
+        # If no specific mapping and contains descriptive text, add to description
+        if not assigned and isinstance(value, str) and len(str(value).strip()) > 0:
+            if any(word in key_lower for word in ['name', 'item', 'product', 'description', 'detail']):
+                current_desc = standardized['description']
+                if current_desc == "n/a":
+                    standardized['description'] = value
+                else:
+                    standardized['description'] = f"{current_desc} - {value}"
+    
+    return standardized
+
 @app.post("/upload-all-sheets-from-url/")
 async def upload_all_sheets_from_url(
     file_url: str = Form(...),
@@ -852,7 +898,12 @@ async def upload_all_sheets_from_url(
                     status_code=400,
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
-        return process_all_sheets_content(content, filename, columns_to_include)
+        result = process_all_sheets_content(content, filename, columns_to_include)
+        # Standardize all records in the result
+        if result and "data" in result:
+            standardized_records = [standardize_record_format(record) for record in result["data"]]
+            result["data"] = standardized_records
+        return result
     except HTTPException as he:
         raise he
     except Exception as e:
@@ -960,31 +1011,16 @@ async def unified_upload(
                         excel_files_content[0]['filename'],
                         vendor_name
                     )
-                    modified_total = []
-                    for item in result.get("data", []):
-                        new_item = {}
-                        for k, v in item.items():
-                            if k == "Actual Total":
-                                new_item["total"] = v
-                            elif k == "Estimated Quantity":
-                                new_item["Quantity"] = v
-                            elif k == "Actual Quantity":
-                                new_item["Quantity"] = v
-                            elif k == "RateInr":
-                                new_item["rate"] = v
-                            elif k == "Estimated_Area":
-                                new_item["quantity"] = v
-                            else:
-                                new_item[k] = v
-                        modified_total.append(new_item)
-                    print(modified_total)
+                    # Standardize all records to the required format
+                    standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
+                    print("Standardized records:", standardized_records[:2])  # Print first 2 records as sample
                     results.append({
                         "file_type": "excel",
                         "filename": excel_files_content[0]['filename'],
                         "status": result["status"],
                         "vendor_name": result.get("vendor_name", vendor_name),
                         "total_records": result.get("total_records", 0),
-                        "data": modified_total,
+                        "data": standardized_records,
                         "columns": result.get("columns", []),
                         "images": result.get("images", []),
                         "trade_names": result.get("trade_names", [])
