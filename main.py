@@ -111,7 +111,7 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
     patterns = {
         r's\.?no\.?|sr\.?no\.?|sr|serial|id|#|no\.?': 'serial_number',
         r'name|item|product|description|description_&_specification|title': 'name',
-        r'qty|quantity|amount|count|number|estimated_total': 'quantity',
+        r'qty|quantity|amount|count|area|Area|number|estimated_total': 'quantity',
         r'price|rate|cost|unit_price|unit_rate': 'price',
         r'total|amount|sum|value': 'total',
         r'date|time|created|updated': 'date',
@@ -839,12 +839,13 @@ def standardize_record_format(record: dict) -> dict:
     """
     allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
     standardized = {field: "NA" for field in allowed_fields}
+    standardized["quantity"] = "0"  # Set default quantity to "0" instead of "NA"
     
     # Field mapping for common variations
     field_mappings = {
         'rate': ['rate', 'price', 'unit_price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_'],
         'total': ['total', 'amount', 'total_amount', 'final_amount', 'net_amount', 'estimated_total', 'actual_total'],
-        'quantity': ['qty', 'quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
+        'quantity': ['qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
@@ -858,13 +859,16 @@ def standardize_record_format(record: dict) -> dict:
         
         # Check if key directly matches an allowed field
         if key_lower in [f.lower() for f in allowed_fields]:
-            standardized[next(f for f in allowed_fields if f.lower() == key_lower)] = value or "NA"
+            field_name = next(f for f in allowed_fields if f.lower() == key_lower)
+            default_value = "0" if field_name == "quantity" else "NA"
+            standardized[field_name] = value or default_value
             continue
             
         # Check mapped fields
         for std_field, variations in field_mappings.items():
             if any(var.lower().replace('_', '').replace(' ', '') == key_lower for var in variations):
-                standardized[std_field] = value or "NA"
+                default_value = "0" if std_field == "quantity" else "NA"
+                standardized[std_field] = value or default_value
                 assigned = True
                 break
                 
