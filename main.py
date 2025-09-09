@@ -838,7 +838,7 @@ def standardize_record_format(record: dict) -> dict:
     Standardize the record format to include only allowed fields with proper mapping.
     """
     allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
-    standardized = {field: "n/a" for field in allowed_fields}
+    standardized = {field: "NA" for field in allowed_fields}
     
     # Field mapping for common variations
     field_mappings = {
@@ -858,13 +858,13 @@ def standardize_record_format(record: dict) -> dict:
         
         # Check if key directly matches an allowed field
         if key_lower in [f.lower() for f in allowed_fields]:
-            standardized[next(f for f in allowed_fields if f.lower() == key_lower)] = value or "n/a"
+            standardized[next(f for f in allowed_fields if f.lower() == key_lower)] = value or "NA"
             continue
             
         # Check mapped fields
         for std_field, variations in field_mappings.items():
             if any(var.lower().replace('_', '').replace(' ', '') == key_lower for var in variations):
-                standardized[std_field] = value or "n/a"
+                standardized[std_field] = value or "NA"
                 assigned = True
                 break
                 
@@ -872,7 +872,7 @@ def standardize_record_format(record: dict) -> dict:
         if not assigned and isinstance(value, str) and len(str(value).strip()) > 0:
             if any(word in key_lower for word in ['name', 'item', 'product', 'description', 'detail']):
                 current_desc = standardized['description']
-                if current_desc == "n/a":
+                if current_desc == "NA":
                     standardized['description'] = value
                 else:
                     standardized['description'] = f"{current_desc} - {value}"
