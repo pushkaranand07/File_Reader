@@ -23,7 +23,7 @@ class EnhancedVendorApp:
         self.df = None
         self.mapping_vars = {}
         self.visibility_vars = {}
-        self.master_labels = ["Name", "Email", "Phone", "Address", "Product", "Date", "Price", "Category", "ID", "Image", "Serial Number"]
+        self.master_labels = ["Name", "Email", "Phone", "Address", "Product", "Date", "Price", "Category", "ID", "Image", "Serial Number"]  # Using Price as the standard term
         self.file_type = None
         self.file_path = None  # Will be a list when multiple files uploaded
         self.image_counter_prefix = 'a'

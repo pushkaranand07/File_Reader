@@ -37,9 +37,10 @@ class PDFProcessor:
             "unit count": "Quantity", "number": "Quantity", "count": "Quantity", 
             "total qty": "Quantity",
             
-            # Rate
+            # Rate (prioritized over Total)
             "rate": "Rate", "price": "Rate", "unit price": "Rate", "cost": "Rate",
-            "unit cost": "Rate", "amount": "Rate", "value": "Rate"
+            "unit cost": "Rate", "selling price": "Rate", "price per unit": "Rate",
+            "amount": "Rate", "value": "Rate"
         }
         
         self.COMMON_HEADERS = list(self.HEADER_MAP.keys())

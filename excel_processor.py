@@ -48,9 +48,10 @@ class ExcelProcessor:
             'Date': [
                 r'date', r'time', r'created', r'modified', r'updated', r'timestamp'
             ],
-            'Price': [
-                r'price', r'cost', r'amount', r'value', r'rate', r'total',
-                r'rs\.?', r'inr', r'rupees', r'₹'
+            'Price': [  # Using Price as the standard term, includes rate patterns
+                r'rate', r'price', r'cost', r'amount', r'value',
+                r'rs\.?', r'inr', r'rupees', r'₹', r'unit price', r'unit rate',
+                r'selling price', r'selling rate'
             ],
             'Category': [
                 r'category', r'type', r'class', r'group', r'kind', r'sort'
@@ -63,6 +64,31 @@ class ExcelProcessor:
     def clean_and_validate_dataframe(self, df):
         """Clean the dataframe by handling NaN, None, and invalid values"""
         try:
+            # Check for price and rate columns
+            price_patterns = ['price', 'unit price', 'selling price']
+            rate_patterns = ['rate', 'unit rate', 'selling rate']
+            
+            # Check if both price and rate exist
+            has_price = any(any(pattern in col.lower() for pattern in price_patterns) for col in df.columns)
+            has_rate = any(any(pattern in col.lower() for pattern in rate_patterns) for col in df.columns)
+            
+            # If both exist, or if only one exists, standardize to 'rate'
+            if has_price or has_rate:
+                for col in df.columns:
+                    col_lower = col.lower().strip()
+                    if any(pattern in col_lower for pattern in price_patterns + rate_patterns):
+                        df = df.rename(columns={col: 'rate'})
+            
+            # Check if rate column exists after renaming
+            has_rate = 'rate' in df.columns
+            
+            if has_price:
+                # If price exists, remove any columns with 'total'
+                df = df.loc[:, ~df.columns.str.contains('total', case=False)]
+            
+            # Remove rows with 'total' for clean data
+            df = df[~df.apply(lambda x: x.astype(str).str.contains('total', case=False, na=False)).any(axis=1)]
+
             # Replace various forms of NaN/None/empty with proper values
             df = df.replace(['nan', 'NaN', 'None', 'null', 'NULL', ''], np.nan)
             
@@ -70,7 +96,7 @@ class ExcelProcessor:
             for col in df.columns:
                 col_lower = str(col).lower()
                 # Check if this is likely a numeric column
-                if any(keyword in col_lower for keyword in ['price', 'cost', 'amount', 'total', 'value', 'qty', 'quantity', 'rate']):
+                if any(keyword in col_lower for keyword in ['price', 'cost', 'amount', 'value', 'qty', 'quantity', 'rate']):
                     # Try to convert to numeric, invalid values become NaN
                     df[col] = pd.to_numeric(df[col], errors='coerce')
                     # Fill NaN with 0 for numeric columns

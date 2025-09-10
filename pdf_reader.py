@@ -35,6 +35,11 @@ class EnhancedVendorAppWithAdvancedOCR:
             "serial": "Serial Number", "serial no": "Serial Number", "sl no": "Serial Number", 
             "sr no": "Serial Number",
             
+            # Price and Rate (all mapped to Rate)
+            "price": "Rate", "unit price": "Rate", "selling price": "Rate",
+            "rate": "Rate", "unit rate": "Rate", "selling rate": "Rate",
+            "cost": "Rate", "price per unit": "Rate", "rate per unit": "Rate",
+            
             # Description
             "desc": "Description", "spec": "Description", "particular": "Description", 
             "particulars": "Description", "product": "Description", "specification": "Description",
@@ -76,10 +81,15 @@ class EnhancedVendorAppWithAdvancedOCR:
         }
         
         # Master labels (prioritized columns)
-        self.master_labels = ["Serial Number", "Description", "Quantity", "Rate", "Amount"]
+        # Master labels (prioritized columns)
+        self.master_labels = ["Serial Number", "Description", "Quantity", "Rate"]  # Using Rate as standard term
         
         # Create comprehensive list of common headers
         self.COMMON_HEADERS = list(set(self.HEADER_MAP.keys()).union(set(self.HEADER_MAP.values())))
+        
+        # Filter out total-related headers when rate is present
+        if "Rate" in self.COMMON_HEADERS:
+            self.COMMON_HEADERS = [header for header in self.COMMON_HEADERS if "total" not in header.lower()]
         
         # Vendor details
         self.vendor_details = {

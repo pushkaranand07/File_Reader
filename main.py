@@ -836,6 +836,7 @@ async def upload_excel(
 def standardize_record_format(record: dict) -> dict:
     """
     Standardize the record format to include only allowed fields with proper mapping.
+    Treats price and rate as the same thing and prioritizes them over total.
     """
     allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
     standardized = {field: "NA" for field in allowed_fields}
@@ -855,13 +856,13 @@ def standardize_record_format(record: dict) -> dict:
     
     # Field mapping for common variations
     field_mappings = {
-        'rate': ['rate', 'price', 'unit_price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_'],
-        'total': ['total', 'amount', 'total_amount', 'final_amount', 'net_amount', 'estimated_total', 'actual_total'],
+        'rate': ['rate', 'price', 'unit_price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
         'quantity': ['qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
         'unit': ['unit', 'uom', 'measurement', 'units']
+        # Removed 'total' mapping as we want to prioritize price/rate
     }
     
     # Process each field in the input record
