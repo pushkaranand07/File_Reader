@@ -856,7 +856,7 @@ def standardize_record_format(record: dict) -> dict:
     
     # Field mapping for common variations
     field_mappings = {
-        'rate': ['rate', 'price', 'unit_price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
+        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
         'quantity': ['qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
