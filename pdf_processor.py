@@ -22,44 +22,38 @@ class PDFProcessor:
             "sr no": "Serial Number",
             
             # Description
-            "desc": "Description", "spec": "Description", "particular": "Description", 
-            "particulars": "Description", "product": "Description", "specification": "Description",
-            "details": "Description", "product description": "Description", 
-            "item description": "Description", "description": "Description",
+            "desc": "description", "spec": "description", "particular": "description", 
+            "particulars": "description", "product": "description", "specification": "description",
+            "details": "description", "product description": "description", 
+            "item description": "description", "description": "description",
             
-            # Model
-            "model": "Model", "code": "Model", "model code": "Model", "product code": "Model", 
-            "item code": "Model", "sku": "Model", "model no": "Model", "product id": "Model",
-            "part no": "Model", "article": "Model", "product number": "Model",
+            # Model -> specification
+            "model": "specification", "code": "specification", "model code": "specification", 
+            "product code": "specification", "item code": "specification", "sku": "specification", 
+            "model no": "specification", "product id": "specification", "part no": "specification",
+            "article": "specification", "product number": "specification",
             
             # Quantity
-            "qty": "Quantity", "qty.": "Quantity", "quantity": "Quantity", "units": "Quantity",
-            "unit count": "Quantity", "number": "Quantity", "count": "Quantity", 
-            "total qty": "Quantity",
+            "qty": "quantity", "qty.": "quantity", "quantity": "quantity", "units": "quantity",
+            "unit count": "quantity", "number": "quantity", "count": "quantity", 
+            "total qty": "quantity", "area":"quantity", "Area":"quantity",
             
             # Rate
-            "rate": "Rate", "price": "Rate", "unit price": "Rate", "cost": "Rate", 
-            "unit cost": "Rate", "selling price": "Rate", "price per unit": "Rate",
+            "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
+            "unit cost": "rate", "selling price": "rate", "price per unit": "rate",
             
-            # Amount
-            "amount": "Amount", "total": "Amount", "value": "Amount", "net amount": "Amount",
-            "subtotal": "Amount", "line total": "Amount", "item total": "Amount",
+            # Amount -> total
+            "amount": "total", "total": "total", "value": "total", "net amount": "total",
+            "subtotal": "total", "line total": "total", "item total": "total",
             
             # Unit
-            "unit": "Unit", "uom": "Unit", "measure": "Unit", "unit of measure": "Unit",
-            
-            # HSN
-            "hsn": "HSN", "hsn code": "HSN", "sac": "HSN", "sac code": "HSN", 
-            "tax code": "HSN", "gst code": "HSN", "hsn/sac code": "HSN",
-            
-            # GST
-            "gst": "GST", "gst rate": "GST", "tax": "GST", "tax rate": "GST", 
-            "gst amount": "GST", "tax amount": "GST", "vat": "GST",
-            
-            # Additional fields
-            "make": "Make", "discount": "Discount", "discount rate": "Discount",
-            "discounted rate": "Discounted Rate", "comments": "Comments",
+            "unit": "unit", "uom": "unit", "measure": "unit", "unit of measure": "unit",
         }
+        
+        self.FIXED_FIELDS = [
+            "Serial Number", "floor", "zone", "description", 
+            "specification", "brand", "unit", "quantity", "rate", "total"
+        ]
         
         self.COMMON_HEADERS = list(self.HEADER_MAP.keys())
         
@@ -604,17 +598,20 @@ class PDFProcessor:
             if mapped_columns:
                 df = df.rename(columns=mapped_columns)
             
+            # Ensure all fixed fields are present
+            for field in self.FIXED_FIELDS:
+                if field not in df.columns:
+                    if field in ['quantity', 'rate', 'total']:
+                        df[field] = 0
+                    else:
+                        df[field] = field
+            
+            # Select only fixed fields
+            df = df[self.FIXED_FIELDS]
+            
             # Clean numeric columns
-            for col in df.columns:
-                if any(keyword in col.lower() for keyword in ['rate', 'price', 'amount', 'cost', 'qty', 'quantity']):
-                    # Convert to numeric, keeping original if conversion fails
-                    try:
-                        numeric_series = pd.to_numeric(df[col], errors='coerce')
-                        # Only replace if we don't lose too much data
-                        if numeric_series.notna().sum() >= len(df) * 0.5:
-                            df[col] = numeric_series
-                    except:
-                        pass
+            for col in ['quantity', 'rate', 'total']:
+                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
             
             return df, vendor_details
             
@@ -651,6 +648,21 @@ class PDFProcessor:
                     
                     if mapped_columns:
                         df = df.rename(columns=mapped_columns)
+                    
+                    # Ensure all fixed fields are present
+                    for field in self.FIXED_FIELDS:
+                        if field not in df.columns:
+                            if field in ['quantity', 'rate', 'total']:
+                                df[field] = 0
+                            else:
+                                df[field] = ""
+                    
+                    # Select only fixed fields
+                    df = df[self.FIXED_FIELDS]
+                    
+                    # Clean numeric columns
+                    for col in ['quantity', 'rate', 'total']:
+                        df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
                     
                     processed_tables.append({
                         "page": table_info["page"],
