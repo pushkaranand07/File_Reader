@@ -38,12 +38,14 @@ class PDFProcessor:
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
             "total qty": "quantity", "area":"quantity", "Area":"quantity",
             
-            # Rate
-            "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
-            "unit cost": "rate", "selling price": "rate", "price per unit": "rate",
+            # Rate (prioritized over Total)
+            "rate": "Rate", "price": "Rate", "unit price": "Rate", "cost": "Rate",
+            "unit cost": "Rate", "selling price": "Rate", "price per unit": "Rate",
+            "amount": "Rate", "value": "Rate",
+            
             
             # Amount -> total
-            "amount": "total", "total": "total", "value": "total", "net amount": "total",
+            "amount":"total", "total": "total", "value": "total", "net amount": "total",
             "subtotal": "total", "line total": "total", "item total": "total",
             
             # Unit

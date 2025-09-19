@@ -140,22 +140,11 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
     """
     # Define common patterns for standard column names
     patterns = {
-        # Serial/ID columns
-        r's\.?no\.?|sr\.?no\.?|Sr|serial|id|#|no\.?': 'serial_number',
-        
-        # Name columns
-        r'name|item|product|description|Description_&_Specification|Description & Specification|title': 'name',
-        
-        # Quantity columns
-        r'qty|quantity|amount|count|number|Estimated_Total|Estimated Total|Estimated_Quantity': 'quantity',
-        
-        # Price/Rate columns
-        r'price|rate|cost|unit_price|unit_rate|Rate_Inr_|Rate \(INR\)|Rate': 'price',
-        
-        # Total/Amount columns
-        r'total|amount|sum|value|Estimated_Total|Estimated Total|Actual_Total': 'total',
-        
-        # Date columns
+        r's\.?no\.?|sr\.?no\.?|sr|serial|id|#|no\.?': 'serial_number',
+        r'name|item|product|description|description_&_specification|title': 'name',
+        r'qty|quantity|amount|count|area|Area|number|estimated_total': 'quantity',
+        r'price|rate|cost|unit_price|unit_rate': 'price',
+        r'total|amount|sum|value': 'total',
         r'date|time|created|updated': 'date',
         
         # Contact columns
@@ -1335,6 +1324,82 @@ async def upload_excel(
             detail=f"Internal server error: {str(e)}"
         )
 
+def standardize_record_format(record: dict) -> dict:
+    """
+    Standardize the record format to include only allowed fields with proper mapping.
+    Treats price and rate as the same thing and prioritizes them over total.
+    """
+    allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
+    standardized = {field: "NA" for field in allowed_fields}
+    
+    # Initialize numeric fields with 0
+    numeric_fields = ["quantity", "rate", "total"]
+    for field in numeric_fields:
+        standardized[field] = 0
+        
+    def clean_description(desc):
+        if not desc:
+            return desc
+        # Remove sheet name patterns like "- Sheet1" or "- Sheet1 - Sheet1"
+        cleaned = re.sub(r'\s*-\s*Sheet\d+(?:\s*-\s*Sheet\d+)*\s*$', '', str(desc))
+        return cleaned.strip()
+    # Set default quantity to "0" instead of "NA"
+    
+    # Field mapping for common variations
+    field_mappings = {
+        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
+        'quantity': ['qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
+        'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
+        'specification': ['spec', 'specification', 'details', 'technical_details'],
+        'brand': ['brand', 'make', 'manufacturer', 'company'],
+        'unit': ['unit', 'uom', 'measurement', 'units']
+        # Removed 'total' mapping as we want to prioritize price/rate
+    }
+    
+    # Process each field in the input record
+    for key, value in record.items():
+        key_lower = key.lower().replace('_', '').replace(' ', '')
+        assigned = False
+        
+        # Check if key directly matches an allowed field
+        if key_lower in [f.lower() for f in allowed_fields]:
+            field_name = next(f for f in allowed_fields if f.lower() == key_lower)
+            if field_name in ["quantity", "rate", "total"]:
+                try:
+                    standardized[field_name] = float(value) if value is not None else 0
+                except (ValueError, TypeError):
+                    standardized[field_name] = 0
+            elif field_name == "description":
+                standardized[field_name] = clean_description(value) if value is not None else "NA"
+            else:
+                standardized[field_name] = value or "NA"
+            continue
+            
+        # Check mapped fields
+        for std_field, variations in field_mappings.items():
+            if any(var.lower().replace('_', '').replace(' ', '') == key_lower for var in variations):
+                if std_field in ["quantity", "rate", "total"]:
+                    try:
+                        standardized[std_field] = float(value) if value is not None else 0
+                    except (ValueError, TypeError):
+                        standardized[std_field] = 0
+                else:
+                    standardized[std_field] = value or "NA"
+                assigned = True
+                break
+                
+        # If no specific mapping and contains descriptive text, add to description
+        if not assigned and isinstance(value, str) and len(str(value).strip()) > 0:
+            if any(word in key_lower for word in ['name', 'item', 'product', 'description', 'detail']):
+                current_desc = standardized['description']
+                cleaned_value = clean_description(value)
+                if current_desc == "NA":
+                    standardized['description'] = cleaned_value
+                else:
+                    standardized['description'] = clean_description(f"{current_desc} - {cleaned_value}")
+    
+    return standardized
+
 @app.post("/upload-all-sheets-from-url/")
 async def upload_all_sheets_from_url(
     file_url: str = Form(...),
@@ -1368,6 +1433,12 @@ async def upload_all_sheets_from_url(
                     status_code=400,
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
+        result = process_all_sheets_content(content, filename, columns_to_include)
+        # Standardize all records in the result
+        if result and "data" in result:
+            standardized_records = [standardize_record_format(record) for record in result["data"]]
+            result["data"] = standardized_records
+        return result
         
         print(f"Final columns_to_include: {columns_to_include}")
         
@@ -1509,31 +1580,16 @@ async def unified_upload(
                         excel_files_content[0]['filename'],
                         vendor_name
                     )
-                    modified_total = []
-                    for item in result.get("data", []):
-                        new_item = {}
-                        for k, v in item.items():
-                            if k == "Actual Total":
-                                new_item["total"] = v
-                            elif k == "Estimated Quantity":
-                                new_item["Quantity"] = v
-                            elif k == "Actual Quantity":
-                                new_item["Quantity"] = v
-                            elif k == "RateInr":
-                                new_item["rate"] = v
-                            elif k == "Estimated_Area":
-                                new_item["quantity"] = v
-                            else:
-                                new_item[k] = v
-                        modified_total.append(new_item)
-                    print(modified_total)
+                    # Standardize all records to the required format
+                    standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
+                    print("Standardized records:", standardized_records[:2])  # Print first 2 records as sample
                     results.append({
                         "file_type": "excel",
                         "filename": excel_files_content[0]['filename'],
                         "status": result["status"],
                         "vendor_name": result.get("vendor_name", vendor_name),
                         "total_records": result.get("total_records", 0),
-                        "data": modified_total,
+                        "data": standardized_records,
                         "columns": result.get("columns", []),
                         "images": result.get("images", []),
                         "trade_names": result.get("trade_names", [])
