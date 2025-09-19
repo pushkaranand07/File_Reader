@@ -655,7 +655,7 @@ class PDFProcessor:
                             if field in ['quantity', 'rate', 'total']:
                                 df[field] = 0
                             else:
-                                df[field] = ""
+                                df[field] = field
                     
                     # Select only fixed fields
                     df = df[self.FIXED_FIELDS]
@@ -668,6 +668,19 @@ class PDFProcessor:
                         "page": table_info["page"],
                         "data": df.to_dict('records')
                     })
+            
+            # Print vendor details with NULL for empty values
+            for field, value in vendor_details.items():
+                print(f"{field}: {value if value else 'NULL'}")
+            
+            # Print table data with NULL for empty values
+            for table_index, table_info in enumerate(processed_tables):
+                print(f"\nTable {table_index + 1}:")
+                for row_index, row in enumerate(table_info['data']):
+                    print(f"Row {row_index + 1}:")
+                    for field in self.FIXED_FIELDS:
+                        value = row.get(field, "")
+                        print(f"  {field}: {value if value else 'NULL'}")
             
             return {
                 "vendor_details": vendor_details,
