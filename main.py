@@ -356,14 +356,17 @@ def process_csv_content(content: bytes, filename: str, columns_to_include: Optio
                         record[col] = value
                 records.append(record)
 
+        # Standardize records to include images field
+        standardized_records = [standardize_record_format(record) for record in records]
+        
         response: Dict[str, object] = {
             "status": "success",
             "filename": filename,
             "total_sheets": 1,
             "total_records": len(df),
             "all_trade_names": [],
-            "data": records,
-            "images": []
+            "data": standardized_records,  # Use standardized records with images field
+            "images": []  # CSV files don't have images, but keep for consistency
         }
         if requested_columns is not None:
             response["requested_columns"] = requested_columns
@@ -923,6 +926,7 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
         if filename.lower().endswith('.xlsx'):
             try:
                 images = extract_images_from_excel(content)
+                print(f"Extracted {len(images)} images from Excel file")
             except Exception as e:
                 print(f"Image extraction failed: {e}")
 
@@ -1024,6 +1028,32 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
         if all_records and 'trade_name' in all_records[0]:
             print(f"- Sample record trade_name: {all_records[0]['trade_name']}")
         
+        # Assign images to specific records based on row position
+        if images and all_records:
+            # Create a mapping of Excel row numbers to images
+            row_images = {}
+            for img in images:
+                excel_row = img.get('row', 0)  # Excel rows are 1-indexed
+                if excel_row not in row_images:
+                    row_images[excel_row] = []
+                row_images[excel_row].append({
+                    "base64_data": img.get('base64_data', ''),
+                    "format": img.get('format', 'png'),
+                    "column": img.get('column', ''),
+                    "row": img.get('row', 0)
+                })
+            
+            # Assign images to records (DataFrame rows are 0-indexed, Excel rows are 1-indexed)
+            for idx, record in enumerate(all_records):
+                excel_row = idx + 2  # DataFrame row 0 = Excel row 2 (accounting for header)
+                if excel_row in row_images:
+                    # Extract just the base64_data strings
+                    record['images'] = [img['base64_data'] for img in row_images[excel_row]]
+                else:
+                    record['images'] = []
+            
+            print(f"Assigned images to {len([r for r in all_records if r.get('images')])} records")
+        
         # Final verification: Check if trade names are in all_records
         if all_records:
             records_with_trade_names = sum(1 for record in all_records if 'trade_name' in record and record['trade_name'] is not None)
@@ -1036,14 +1066,16 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                     unique_trade_names_in_records.add(record['trade_name'])
             print(f"- Unique trade names in all_records: {list(unique_trade_names_in_records)}")
         
+        # Standardize all records to include images field
+        standardized_records = [standardize_record_format(record) for record in all_records]
+        
         return {
             "status": "success",
             "vendor_name": vendor_name,
             "filename": filename,
             "columns": df.columns.tolist(),
             "record_count": len(df),
-            "all_records": all_records,
-            "images": images,
+            "data": standardized_records,  # Use standardized records with images
             "trade_names": trade_names,
             "trade_names_list": [t['trade_name'] for t in trade_names]
         }
@@ -1189,7 +1221,36 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
         all_records_combined = []
         for sheet_data in all_sheets_data:
             all_records_combined.extend(sheet_data["records"])
+        
+        # Assign images to specific records based on row position
+        if images and all_records_combined:
+            # Create a mapping of Excel row numbers to images
+            row_images = {}
+            for img in images:
+                excel_row = img.get('row', 0)  # Excel rows are 1-indexed
+                if excel_row not in row_images:
+                    row_images[excel_row] = []
+                row_images[excel_row].append({
+                    "base64_data": img.get('base64_data', ''),
+                    "format": img.get('format', 'png'),
+                    "column": img.get('column', ''),
+                    "row": img.get('row', 0)
+                })
+            
+            # Assign images to records (DataFrame rows are 0-indexed, Excel rows are 1-indexed)
+            for idx, record in enumerate(all_records_combined):
+                excel_row = idx + 2  # DataFrame row 0 = Excel row 2 (accounting for header)
+                if excel_row in row_images:
+                    # Extract just the base64_data strings
+                    record['images'] = [img['base64_data'] for img in row_images[excel_row]]
+                else:
+                    record['images'] = []
+            
+            print(f"Assigned images to {len([r for r in all_records_combined if r.get('images')])} records")
 
+        # Standardize all records to include images field
+        standardized_records = [standardize_record_format(record) for record in all_records_combined]
+        
         # Log the results
         print(f"Successfully processed Excel file with all sheets:")
         print(f"- Total sheets: {total_sheets}")
@@ -1207,8 +1268,7 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
             "total_sheets": total_sheets,
             "total_records": total_records,
             "all_trade_names": all_trade_names,
-            "data": all_records_combined,
-            "images": images
+            "data": standardized_records
         }
         
         # Add column mapping information if columns were filtered
@@ -1554,13 +1614,16 @@ def standardize_record_format(record: dict) -> dict:
     Standardize the record format to include only allowed fields with proper mapping.
     Treats price and rate as the same thing and prioritizes them over total.
     """
-    allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total"]
+    allowed_fields = ["floor", "zone", "description", "specification", "brand", "unit", "quantity", "rate", "total", "images"]
     standardized = {field: "NA" for field in allowed_fields}
     
     # Initialize numeric fields with 0
     numeric_fields = ["quantity", "rate", "total"]
     for field in numeric_fields:
         standardized[field] = 0
+    
+    # Initialize images as empty list, but preserve existing images if they exist
+    standardized["images"] = record.get("images", [])
         
     def clean_description(desc):
         if not desc:
@@ -1577,7 +1640,8 @@ def standardize_record_format(record: dict) -> dict:
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
-        'unit': ['unit', 'uom', 'measurement', 'units']
+        'unit': ['unit', 'uom', 'measurement', 'units'],
+        'images': ['image', 'images', 'photo', 'photos', 'picture', 'pictures', 'img', 'imgs']
         # Removed 'total' mapping as we want to prioritize price/rate
     }
     
@@ -1596,6 +1660,13 @@ def standardize_record_format(record: dict) -> dict:
                     standardized[field_name] = 0
             elif field_name == "description":
                 standardized[field_name] = clean_description(value) if value is not None else "NA"
+            elif field_name == "images":
+                # Handle images field specially - preserve as list of base64 strings
+                if isinstance(value, list):
+                    # Ensure it's a list of strings (base64 data)
+                    standardized[field_name] = [str(item) for item in value if item]
+                else:
+                    standardized[field_name] = []
             else:
                 standardized[field_name] = value or "NA"
             continue
@@ -1608,6 +1679,13 @@ def standardize_record_format(record: dict) -> dict:
                         standardized[std_field] = float(value) if value is not None else 0
                     except (ValueError, TypeError):
                         standardized[std_field] = 0
+                elif std_field == "images":
+                    # Handle images field specially - preserve as list of base64 strings
+                    if isinstance(value, list):
+                        # Ensure it's a list of strings (base64 data)
+                        standardized[std_field] = [str(item) for item in value if item]
+                    else:
+                        standardized[std_field] = []
                 else:
                     standardized[std_field] = value or "NA"
                 assigned = True
@@ -1640,6 +1718,19 @@ async def upload_all_sheets_from_url(
         print(f"vendor_name: {vendor_name}")
         print(f"columns parameter: {columns}")
         
+        # Parse columns parameter if provided
+        columns_to_include = None
+        if columns:
+            try:
+                columns_to_include = json.loads(columns)
+                if not isinstance(columns_to_include, list):
+                    raise ValueError("Columns must be a list")
+            except (json.JSONDecodeError, ValueError) as e:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
+                )
+        
         # Download file from URL
         print(f"Downloading file from URL: {file_url}")
         content, filename = download_file_from_url(file_url)
@@ -1648,26 +1739,11 @@ async def upload_all_sheets_from_url(
         file_type = detect_file_type_from_content(content, filename)
         print(f"Detected file type: {file_type}")
         
-        # Process based on file type using the same logic as /uploades/files/
+        # Process based on file type using the same logic as /upload/
         if file_type == 'excel':
-            # Use ExcelProcessor for Excel files
+            # Process all sheets for Excel files
             try:
-                result = excel_processor.process_single_excel_file(content, filename, vendor_name)
-                # Standardize all records to the required format
-                standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
-                print("Standardized records:", standardized_records[:2])  # Print first 2 records as sample
-                
-                return {
-                    "file_type": "excel",
-                    "filename": filename,
-                    "status": result["status"],
-                    "vendor_name": result.get("vendor_name", vendor_name),
-                    "total_records": result.get("total_records", 0),
-                    "data": standardized_records,
-                    "columns": result.get("columns", []),
-                    "images": result.get("images", []),
-                    "trade_names": result.get("trade_names", [])
-                }
+                return process_all_sheets_content(content, filename, columns_to_include)
             except Exception as e:
                 print(f"Error processing Excel file: {traceback.format_exc()}")
                 raise HTTPException(
@@ -1690,7 +1766,6 @@ async def upload_all_sheets_from_url(
                     "total_records": result.get("total_records", 0),
                     "data": standardized_records,
                     "columns": result.get("columns", []),
-                    "images": [],
                     "trade_names": []
                 }
             except Exception as e:
@@ -1848,7 +1923,6 @@ async def unified_upload(
                         "total_records": result.get("total_records", 0),
                         "data": standardized_records,
                         "columns": result.get("columns", []),
-                        "images": result.get("images", []),
                         "trade_names": result.get("trade_names", [])
                     })
                 else:
@@ -1863,7 +1937,6 @@ async def unified_upload(
                         "processed_files": batch_result.get("processed_files", 0),
                         "total_records": batch_result.get("total_records", 0),
                         "data": batch_result.get("data", []),
-                        "images": batch_result.get("images", []),
                         "trade_names": batch_result.get("trade_names", []),
                         "processing_summary": batch_result.get("processing_summary", [])
                     })
