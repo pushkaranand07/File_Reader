@@ -1107,8 +1107,7 @@ def extract_vendor_name_from_sheet(content: bytes, sheet_name: str) -> str:
                                 if adj_value and isinstance(adj_value, str) and len(str(adj_value).strip()) > 2:
                                     vendor_name = str(adj_value).strip()
                                     print(f"Found vendor name '{vendor_name}' in sheet '{sheet_name}' at row {row}, col {adj_col}")
-                                    return vendor_name
-        
+                                    return vendor_name                 
         # Method 4: Look for cells with company-like patterns in first few rows (PRIORITY 4)
         for row in range(1, min(21, ws.max_row + 1)):
             for col in range(1, min(10, ws.max_col + 1)):
