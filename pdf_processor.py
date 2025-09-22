@@ -30,7 +30,9 @@ class PDFProcessor:
             "particulars": "description", "product": "description", "specification": "description",
             "details": "description", "product description": "description", 
             "item description": "description", "description": "description",
-            "part": "description", "partic": "description",
+            "part": "description", "partic": "description", "particulars": "description",
+            "item name": "description", "item": "description", "itemdesc": "description",
+            "item description": "description", "item details": "description","Particulars": "description",
             
             # Model -> specification
             "model": "specification", "code": "specification", "model code": "specification", 
