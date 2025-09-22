@@ -47,7 +47,7 @@ class PDFProcessor:
             
             # Rate
             "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
-            "unit cost": "rate", "selling price": "rate", "price per unit": "rate","Discounted Rate": "rate",
+            "unit cost": "rate", "selling price": "rate", "price per unit": "rate","Discounted Rate": "rate","MRP(Rs)": "rate","MRP": "rate","mrp": "rate",
             
             # Amount -> total
             "amount": "total", "total": "total", "value": "total", "net amount": "total",
