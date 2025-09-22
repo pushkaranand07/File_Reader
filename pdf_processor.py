@@ -213,7 +213,7 @@ class PDFProcessor:
             # Company name patterns
             r"(?:company|firm|enterprise|corporation|corp|ltd|limited|inc|pvt|associate)\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
             r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:pvt\.?\s*ltd|limited|inc|corp|corporation|associate)",
-            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:associates?|studio|designs?|dÃ©cor|contractor|construction)",
+            r"([A-Z][A-Za-z\s&.,-]{2,50})\s+(?:associates?|studio|designs?|dÃƒÂ©cor|contractor|construction)",
             
             # Vendor/Supplier patterns
             r"vendor\s*:?\s*([A-Z][A-Za-z\s&.,-]{2,50})",
@@ -244,7 +244,7 @@ class PDFProcessor:
         # Known vendor names from the documents
         known_vendors = {
             "PSR ASSOCIATE": 95,
-            "SHREE DESIGN DÃ‰COR": 90,
+            "SHREE DESIGN DÃƒâ€°COR": 90,
             "SHREE DESIGN DECOR": 90,
             "SIDH GRANITES PVT. LTD.": 85,
             "VITA MODERNA": 85,
@@ -452,8 +452,90 @@ class PDFProcessor:
             
         return new_header, new_data_rows
 
+    def process_single_page_tables(self, page, page_num):
+        """Process tables from a single page - NEW METHOD"""
+        page_tables = []
+        
+        # Try different table extraction settings for complex layouts
+        table_settings = [
+            {"vertical_strategy": "lines", "horizontal_strategy": "lines", "snap_tolerance": 8},
+            {"vertical_strategy": "text", "horizontal_strategy": "text", "join_tolerance": 5},
+            {"explicit_vertical_lines": [], "explicit_horizontal_lines": []},
+            {"edge_min_length": 3, "min_words_vertical": 2, "min_words_horizontal": 1},
+            {}  # Default settings
+        ]
+        
+        best_tables = []
+        for settings in table_settings:
+            try:
+                tables = page.extract_tables(table_settings=settings)
+                if tables and len(tables) > len(best_tables):
+                    best_tables = tables
+            except:
+                continue
+        
+        # Process the best tables found for this page
+        for table_idx, table in enumerate(best_tables):
+            if not table or len(table) < 2:
+                continue
+            
+            max_cols = max(len(r) for r in table)
+            if max_cols < 2:
+                continue
+            
+            # Clean and process the table
+            processed_table = []
+            for row in table:
+                cleaned_row = []
+                for cell in row:
+                    if cell is None:
+                        cleaned_row.append("")
+                    else:
+                        # Clean cell content - handle multi-line text
+                        cell_str = str(cell).strip()
+                        # Remove excessive whitespace but preserve structure
+                        cell_str = re.sub(r'\s+', ' ', cell_str)
+                        cleaned_row.append(cell_str)
+                processed_table.append(self.pad_row(cleaned_row, max_cols))
+            
+            if len(processed_table) < 2:
+                continue
+            
+            # Find header row - look for row with most likely headers
+            header_scores = []
+            for idx, row in enumerate(processed_table[:5]):  # Check first 5 rows
+                score = sum(1 for cell in row if self.is_likely_header(cell))
+                header_scores.append((idx, score))
+            
+            # Select row with highest header score, or use first row as fallback
+            header_scores.sort(key=lambda x: x[1], reverse=True)
+            header_row_idx = header_scores[0][0] if header_scores[0][1] > 0 else 0
+            
+            # Extract header and data
+            fallback_header = [f"col{i+1}" for i in range(max_cols)]
+            header_candidate = processed_table[header_row_idx]
+            final_header = self.promote_header_if_possible(header_candidate, fallback_header)
+            
+            # Get data rows (skip header and any rows above it)
+            data_rows = []
+            for row in processed_table[header_row_idx + 1:]:
+                padded_row = self.pad_row(row, len(final_header))
+                if self.valid_data_row(padded_row):
+                    data_rows.append(padded_row)
+            
+            if data_rows:  # Only add if we have data rows
+                page_tables.append({
+                    "page": page_num,
+                    "table_index": table_idx,
+                    "header": final_header,
+                    "data_rows": data_rows,
+                    "col_count": len(final_header)
+                })
+        
+        return page_tables
+
     def extract_tables_with_pdfplumber_enhanced(self, file_path_or_content):
-        """Enhanced table extraction with better handling of complex layouts"""
+        """Enhanced table extraction with page-wise processing"""
         tables_raw = []
         
         if isinstance(file_path_or_content, (str, os.PathLike)):
@@ -466,81 +548,10 @@ class PDFProcessor:
             
         with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
             for page_num, page in enumerate(pdf.pages, start=1):
-                # Try different table extraction settings for complex layouts
-                table_settings = [
-                    {"vertical_strategy": "lines", "horizontal_strategy": "lines", "snap_tolerance": 8},
-                    {"vertical_strategy": "text", "horizontal_strategy": "text", "join_tolerance": 5},
-                    {"explicit_vertical_lines": [], "explicit_horizontal_lines": []},
-                    {"edge_min_length": 3, "min_words_vertical": 2, "min_words_horizontal": 1},
-                    {}  # Default settings
-                ]
+                # Process each page separately
+                page_tables = self.process_single_page_tables(page, page_num)
+                tables_raw.extend(page_tables)
                 
-                best_tables = []
-                for settings in table_settings:
-                    try:
-                        page_tables = page.extract_tables(table_settings=settings)
-                        if page_tables and len(page_tables) > len(best_tables):
-                            best_tables = page_tables
-                    except:
-                        continue
-                
-                # Process the best tables found
-                for table_idx, table in enumerate(best_tables):
-                    if not table or len(table) < 2:
-                        continue
-                    
-                    max_cols = max(len(r) for r in table)
-                    if max_cols < 2:
-                        continue
-                    
-                    # Clean and process the table
-                    processed_table = []
-                    for row in table:
-                        cleaned_row = []
-                        for cell in row:
-                            if cell is None:
-                                cleaned_row.append("")
-                            else:
-                                # Clean cell content - handle multi-line text
-                                cell_str = str(cell).strip()
-                                # Remove excessive whitespace but preserve structure
-                                cell_str = re.sub(r'\s+', ' ', cell_str)
-                                cleaned_row.append(cell_str)
-                        processed_table.append(self.pad_row(cleaned_row, max_cols))
-                    
-                    if len(processed_table) < 2:
-                        continue
-                    
-                    # Find header row - look for row with most likely headers
-                    header_scores = []
-                    for idx, row in enumerate(processed_table[:5]):  # Check first 5 rows
-                        score = sum(1 for cell in row if self.is_likely_header(cell))
-                        header_scores.append((idx, score))
-                    
-                    # Select row with highest header score, or use first row as fallback
-                    header_scores.sort(key=lambda x: x[1], reverse=True)
-                    header_row_idx = header_scores[0][0] if header_scores[0][1] > 0 else 0
-                    
-                    # Extract header and data
-                    fallback_header = [f"col{i+1}" for i in range(max_cols)]
-                    header_candidate = processed_table[header_row_idx]
-                    final_header = self.promote_header_if_possible(header_candidate, fallback_header)
-                    
-                    # Get data rows (skip header and any rows above it)
-                    data_rows = []
-                    for row in processed_table[header_row_idx + 1:]:
-                        padded_row = self.pad_row(row, len(final_header))
-                        if self.valid_data_row(padded_row):
-                            data_rows.append(padded_row)
-                    
-                    if data_rows:  # Only add if we have data rows
-                        tables_raw.append({
-                            "page": page_num,
-                            "table_index": table_idx,
-                            "header": final_header,
-                            "data_rows": data_rows,
-                            "col_count": len(final_header)
-                        })
         return tables_raw
 
     def extract_images_with_ocr(self, file_path_or_content):
@@ -569,11 +580,11 @@ class PDFProcessor:
         return images_ocr_results
 
     def merge_tables_by_col_count(self, tables_raw):
-        """Enhanced table merging logic"""
+        """Enhanced table merging logic - MODIFIED TO PRESERVE PAGE INFO"""
         if not tables_raw:
             return {}
             
-        # Group by similar column count (allow some flexibility)
+        # Group by similar column count but preserve page information
         groups = defaultdict(list)
         for tbl in tables_raw:
             col_count = tbl["col_count"]
@@ -617,8 +628,34 @@ class PDFProcessor:
                 }
         return merged_tables
 
+    def get_page_wise_tables(self, tables_raw):
+        """NEW METHOD: Get tables organized by page"""
+        page_wise_tables = defaultdict(list)
+        
+        for table in tables_raw:
+            page_num = table["page"]
+            
+            # Process table into DataFrame-like structure
+            header = table["header"]
+            data_rows = table["data_rows"]
+            
+            # Apply header mapping
+            mapped_header = self.map_common_headers(header)
+            
+            # Create table data
+            table_data = {
+                "header": mapped_header,
+                "data_rows": data_rows,
+                "table_index": table["table_index"],
+                "col_count": table["col_count"]
+            }
+            
+            page_wise_tables[page_num].append(table_data)
+        
+        return dict(page_wise_tables)
+
     def process_pdf_enhanced(self, file_path_or_content):
-        """Enhanced PDF processing with OCR support"""
+        """Enhanced PDF processing with OCR support and page-wise processing"""
         try:
             # Extract text for vendor details
             full_text = self.extract_text_with_pymupdf(file_path_or_content)
@@ -627,7 +664,10 @@ class PDFProcessor:
             
             vendor_details = self.extract_vendor_details(full_text, image_texts)
             tables_raw = self.extract_tables_with_pdfplumber_enhanced(file_path_or_content)
+            
+            # Get both merged tables (existing functionality) and page-wise tables (new)
             merged_tables = self.merge_tables_by_col_count(tables_raw)
+            page_wise_tables = self.get_page_wise_tables(tables_raw)
             
             if not merged_tables:
                 tables_df = pd.DataFrame()
@@ -675,14 +715,87 @@ class PDFProcessor:
                 "vendor_details": vendor_details,
                 "image_ocr": image_ocr_results,
                 "raw_tables_count": len(tables_raw),
-                "merged_tables_count": len(merged_tables)
+                "merged_tables_count": len(merged_tables),
+                "page_wise_tables": page_wise_tables,  # NEW: Page-wise table data
+                "pages_processed": len(page_wise_tables)  # NEW: Number of pages with tables
             }
             
         except Exception as e:
             raise Exception(f"Could not process PDF: {e}")
 
+    def process_pdf_page_wise(self, file_path_or_content):
+        """NEW METHOD: Process PDF and return page-wise structured data"""
+        try:
+            # Extract text for vendor details
+            full_text = self.extract_text_with_pymupdf(file_path_or_content)
+            image_ocr_results = self.extract_images_with_ocr(file_path_or_content)
+            image_texts = [result["text"] for result in image_ocr_results]
+            
+            vendor_details = self.extract_vendor_details(full_text, image_texts)
+            tables_raw = self.extract_tables_with_pdfplumber_enhanced(file_path_or_content)
+            
+            # Process each page separately
+            page_results = {}
+            
+            for page_num in set(table["page"] for table in tables_raw):
+                page_tables = [t for t in tables_raw if t["page"] == page_num]
+                page_dataframes = []
+                
+                for table in page_tables:
+                    # Create DataFrame for each table on this page
+                    df = pd.DataFrame(table["data_rows"], columns=table["header"])
+                    df = df.dropna(how='all').reset_index(drop=True)
+                    
+                    # Apply header mapping
+                    mapped_columns = {}
+                    for col in df.columns:
+                        clean_col = self.clean_header_cell(col)
+                        if clean_col in self.HEADER_MAP:
+                            mapped_columns[col] = self.HEADER_MAP[clean_col]
+                    
+                    if mapped_columns:
+                        df = df.rename(columns=mapped_columns)
+                    
+                    # Ensure all fixed fields are present
+                    for field in self.FIXED_FIELDS:
+                        if field not in df.columns:
+                            if field in ['quantity', 'rate', 'total']:
+                                df[field] = 0
+                            else:
+                                df[field] = ""
+                    
+                    # Select only fixed fields
+                    df = df[self.FIXED_FIELDS]
+                    
+                    # Clean numeric columns - handle commas and large numbers
+                    for col in ['quantity', 'rate', 'total']:
+                        if col in df.columns:
+                            # Remove commas and convert to numeric
+                            df[col] = df[col].apply(
+                                lambda x: re.sub(r'[^\d.]', '', str(x)) if isinstance(x, str) else x
+                            )
+                            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                    
+                    page_dataframes.append({
+                        "table_index": table["table_index"],
+                        "data": df
+                    })
+                
+                page_results[page_num] = page_dataframes
+            
+            return {
+                "vendor_details": vendor_details,
+                "page_wise_data": page_results,
+                "total_pages_with_tables": len(page_results),
+                "total_tables": len(tables_raw),
+                "image_ocr": image_ocr_results
+            }
+            
+        except Exception as e:
+            raise Exception(f"Error processing PDF page-wise: {str(e)}")
+
     def process_pdf(self, file_content, vendor_name=""):
-        """Process PDF and extract both vendor details and table data"""
+        """Process PDF and extract both vendor details and table data - ENHANCED"""
         try:
             # Extract text for vendor details
             full_text = self.extract_text_with_pymupdf(file_content)
@@ -692,12 +805,16 @@ class PDFProcessor:
             if vendor_name:
                 vendor_details["Vendor Name"] = vendor_name
             
-            # Extract tables
+            # Extract tables with page-wise processing
             tables_raw = self.extract_tables_with_pdfplumber_enhanced(file_content)
             
-            # Process tables into DataFrame format
-            processed_tables = []
+            # Process tables into DataFrame format - organize by page
+            page_wise_tables = {}
+            all_processed_tables = []
+            
             for table_info in tables_raw:
+                page_num = table_info["page"]
+                
                 if table_info["data_rows"]:
                     df = pd.DataFrame(table_info["data_rows"], columns=table_info["header"])
                     df = df.dropna(how='all').reset_index(drop=True)
@@ -732,34 +849,70 @@ class PDFProcessor:
                             )
                             df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
                     
-                    processed_tables.append({
-                        "page": table_info["page"],
+                    table_data = {
+                        "page": page_num,
+                        "table_index": table_info["table_index"],
                         "data": df.to_dict('records')
-                    })
+                    }
+                    
+                    # Add to page-wise organization
+                    if page_num not in page_wise_tables:
+                        page_wise_tables[page_num] = []
+                    page_wise_tables[page_num].append(table_data)
+                    
+                    # Add to overall list (for backward compatibility)
+                    all_processed_tables.append(table_data)
             
             return {
                 "vendor_details": vendor_details,
-                "tables": processed_tables,
-                "total_tables": len(processed_tables)
+                "tables": all_processed_tables,  # Original format for backward compatibility
+                "page_wise_tables": page_wise_tables,  # NEW: Page-wise organization
+                "total_tables": len(all_processed_tables),
+                "pages_with_tables": list(page_wise_tables.keys())  # NEW: List of pages that have tables
             }
             
         except Exception as e:
             raise Exception(f"Error processing PDF: {str(e)}")
 
+    def get_page_data(self, file_content, page_number):
+        """NEW METHOD: Get data from a specific page"""
+        try:
+            result = self.process_pdf(file_content)
+            page_wise_tables = result.get("page_wise_tables", {})
+            
+            if page_number in page_wise_tables:
+                return {
+                    "vendor_details": result["vendor_details"],
+                    "page": page_number,
+                    "tables": page_wise_tables[page_number],
+                    "table_count": len(page_wise_tables[page_number])
+                }
+            else:
+                return {
+                    "vendor_details": result["vendor_details"],
+                    "page": page_number,
+                    "tables": [],
+                    "table_count": 0,
+                    "message": f"No tables found on page {page_number}"
+                }
+                
+        except Exception as e:
+            raise Exception(f"Error getting data from page {page_number}: {str(e)}")
+
     def extract_tables_with_pdfplumber(self, file_content):
-        """Extract tables from PDF using pdfplumber (simple version)"""
+        """Extract tables from PDF using pdfplumber (simple version) - ENHANCED"""
         tables = []
         
         with pdfplumber.open(BytesIO(file_content)) as pdf:
             for page_num, page in enumerate(pdf.pages, 1):
-                page_tables = page.extract_tables()
+                # Process each page separately to ensure we capture all pages
+                page_tables = self.process_single_page_tables(page, page_num)
                 
-                for table_idx, table in enumerate(page_tables):
-                    if table and len(table) > 1:  # At least header + 1 data row
-                        tables.append({
-                            "page": page_num,
-                            "table_index": table_idx,
-                            "data": table
-                        })
+                for table_info in page_tables:
+                    tables.append({
+                        "page": page_num,
+                        "table_index": table_info["table_index"],
+                        "data": [table_info["header"]] + table_info["data_rows"]  # Include header as first row
+                    })
         
         return tables
