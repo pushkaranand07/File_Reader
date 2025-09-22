@@ -647,10 +647,10 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
     """
     try:
         # Validate file extension
-        if not filename.lower().endswith(('.xlsx', '.xls')):
+        if not filename.lower().endswith(('.xlsx', '.xls','.csv')):
             raise HTTPException(
                 status_code=400,
-                detail="Only Excel files (.xlsx, .xls) are allowed"
+                detail="Only Excel files (.xlsx, .xls,.csv') are allowed"
             )
 
         # Validate file content
@@ -857,10 +857,10 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
         print(f"Content length: {len(content)} bytes")
         
         # Validate file extension
-        if not filename.lower().endswith(('.xlsx', '.xls')):
+        if not filename.lower().endswith(('.xlsx', '.xls','.csv')):
             raise HTTPException(
                 status_code=400,
-                detail="Only Excel files (.xlsx, .xls) are allowed"
+                detail="Only Excel files (.xlsx, .xls ,.csv) are allowed"
             )
 
         # Validate file content
