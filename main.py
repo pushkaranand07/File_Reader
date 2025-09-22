@@ -62,7 +62,8 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
             r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^name', r'^item', 
             r'^product', r'^description', r'^qty', r'^quantity', r'^price', 
             r'^rate', r'^amount', r'^total', r'^email', r'^phone', r'^address',
-            r'^#', r'^no\.?'  # ADDED PATTERN FOR "#"
+            r'^#', r'^no\.?', r'^floor', r'^zone', r'^brand', r'^unit', r'^colour', r'^dimension',  # ADDED MORE PATTERNS
+            r'^image', r'^color', r'^specification', r'^spec'  # ADDED MORE PATTERNS
         ]
         
         best_header_row = 0
@@ -71,6 +72,7 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
         for row_idx, row in enumerate(data_rows):
             score = 0
             non_empty_cells = 0
+            header_matches = 0
             
             for cell in row:
                 if cell and len(cell) > 0:
@@ -80,16 +82,33 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
                     # Check if cell matches header patterns
                     for pattern in header_patterns:
                         if re.match(pattern, cell_lower):
-                            score += 2
+                            score += 3  # Increased weight for pattern matches
+                            header_matches += 1
                             break
                     
                     # Additional scoring for common header characteristics
                     if len(cell) < 50 and not cell.isdigit():  # Headers are usually short and not numbers
                         score += 1
+                    
+                    # Penalty for "Unnamed" columns (indicates generic headers)
+                    if 'unnamed' in cell_lower:
+                        score -= 2
+            
+            # Bonus for having multiple header pattern matches
+            if header_matches >= 3:
+                score += header_matches * 2
             
             # Bonus for having multiple non-empty cells
             if non_empty_cells >= 3:
                 score += non_empty_cells
+            
+            # Extra bonus for rows with many meaningful headers
+            if header_matches >= 4:
+                score += 10
+            
+            print(f"Row {row_idx}: score={score}, header_matches={header_matches}, non_empty_cells={non_empty_cells}, cells={row[:5]}...")
+            if header_matches > 0:
+                print(f"  -> Header matches found: {[cell for cell in row if any(re.match(pattern, cell.lower().strip()) for pattern in header_patterns)]}")
             
             if score > best_score and non_empty_cells >= 2:
                 best_score = score
@@ -98,8 +117,11 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
         return data_rows[best_header_row] if best_score > 0 else None, best_header_row
         
     except Exception as e:
-        print(f"Error detecting headers: {e}")
-        return None, 0
+        error_msg = f"Error detecting headers: {e}"
+        print(error_msg)
+        import traceback
+        print(f"Full traceback: {traceback.format_exc()}")
+        return None, 0, error_msg
 
 def clean_column_names(headers):
     """
@@ -247,6 +269,115 @@ def extract_images_from_excel(content: bytes) -> List[Dict]:
         print(f"Error extracting images: {e}")
         return []
 
+def read_csv_with_clean_headers(content: bytes) -> pd.DataFrame:
+    """
+    Read CSV content into a DataFrame, clean headers, drop empty rows, and reset index.
+    """
+    try:
+        df = pd.read_csv(io.BytesIO(content))
+        if df.empty:
+            return df
+        df.columns = clean_column_names(df.columns)
+        df = df.dropna(how='all').reset_index(drop=True)
+        return df
+    except Exception as e:
+        print(f"Error reading CSV: {e}")
+        return pd.DataFrame()
+
+def process_csv_content(content: bytes, filename: str, columns_to_include: Optional[List[str]] = None) -> Dict:
+    """
+    Process CSV content and return a response structure consistent with all-sheets Excel processing.
+    Treats the CSV as a single sheet.
+    """
+    try:
+        if not filename.lower().endswith('.csv'):
+            raise HTTPException(
+                status_code=400,
+                detail="Only CSV files (.csv) are allowed for this processor"
+            )
+
+        if not content:
+            raise HTTPException(
+                status_code=400,
+                detail="File is empty"
+            )
+
+        df = read_csv_with_clean_headers(content)
+        if df.empty:
+            raise HTTPException(
+                status_code=400,
+                detail="No data found in CSV file"
+            )
+
+        # Optional column filtering using the same mapping strategy
+        requested_columns = None
+        if columns_to_include:
+            available_columns = df.columns.tolist()
+            column_mapping, _ = map_columns_to_standard(available_columns)
+            matched_columns = []
+            column_rename_mapping: Dict[str, str] = {}
+            missing_columns = []
+            for requested in columns_to_include:
+                if requested in available_columns:
+                    matched_columns.append(requested)
+                    column_rename_mapping[requested] = requested
+                else:
+                    found = False
+                    for actual_col, standard_col in column_mapping.items():
+                        if standard_col == requested:
+                            matched_columns.append(actual_col)
+                            column_rename_mapping[actual_col] = requested
+                            found = True
+                            break
+                    if not found:
+                        missing_columns.append(requested)
+            if matched_columns:
+                df = df[matched_columns]
+                if column_rename_mapping:
+                    df = df.rename(columns=column_rename_mapping)
+                requested_columns = [column_rename_mapping.get(c, c) for c in matched_columns]
+                if missing_columns:
+                    print(f"CSV missing requested columns: {missing_columns}")
+
+        # Convert to JSON-serializable records
+        all_df = df.replace({pd.NaT: None})
+        try:
+            records = json.loads(all_df.to_json(orient='records', date_format='iso'))
+        except Exception:
+            records = []
+            for _, row in df.iterrows():
+                record = {}
+                for col, value in row.items():
+                    if pd.isna(value):
+                        record[col] = None
+                    elif isinstance(value, (datetime, date)):
+                        record[col] = value.isoformat()
+                    else:
+                        record[col] = value
+                records.append(record)
+
+        response: Dict[str, object] = {
+            "status": "success",
+            "filename": filename,
+            "total_sheets": 1,
+            "total_records": len(df),
+            "all_trade_names": [],
+            "data": records,
+            "images": []
+        }
+        if requested_columns is not None:
+            response["requested_columns"] = requested_columns
+            response["column_mapping_applied"] = True
+        return response
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        print(f"Error processing CSV: {traceback.format_exc()}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Internal server error: {str(e)}"
+        )
+
 def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
     """
     Extract trade names from merged cells and description text in all sheets/tabs of Excel file
@@ -256,7 +387,13 @@ def extract_trade_names_from_excel(content: bytes) -> List[Dict]:
         trade_names = []
         
         # First, get the actual column headers from the file to avoid excluding valid trade names
-        detected_headers, _ = detect_excel_headers(content)
+        result = detect_excel_headers(content)
+        if len(result) == 3:
+            detected_headers, _, error_msg = result
+            if error_msg:
+                print(f"Warning: {error_msg}")
+        else:
+            detected_headers, _ = result
         column_headers = set()
         if detected_headers:
             column_headers = {str(header).lower().strip() for header in detected_headers if header}
@@ -429,7 +566,13 @@ def read_excel_with_trade_names(content, sheet_name: Optional[str] = None):
         df['trade_name'] = None
         
         # Get the detected header row index for proper offset calculation
-        detected_headers, header_row_idx = detect_excel_headers(content, sheet_name)
+        result = detect_excel_headers(content, sheet_name)
+        if len(result) == 3:
+            detected_headers, header_row_idx, error_msg = result
+            if error_msg:
+                print(f"Warning: {error_msg}")
+        else:
+            detected_headers, header_row_idx = result
         
         # Assign trade names to rows based on their position
         for trade in trade_names:
@@ -478,7 +621,13 @@ def read_excel_with_proper_headers(content, sheet_name: Optional[str] = None):
     """
     try:
         # Step 1: Detect header row
-        detected_headers, header_row_idx = detect_excel_headers(content, sheet_name)
+        result = detect_excel_headers(content, sheet_name)
+        if len(result) == 3:
+            detected_headers, header_row_idx, error_msg = result
+            if error_msg:
+                print(f"Warning: {error_msg}")
+        else:
+            detected_headers, header_row_idx = result
         
         if detected_headers:
             print(f"Detected headers at row {header_row_idx}: {detected_headers}")
@@ -542,6 +691,9 @@ def read_excel_with_proper_headers(content, sheet_name: Optional[str] = None):
             return df_no_header
         
         # Look for the best row to use as headers
+        best_header_row = 0
+        best_score = 0
+        
         for row_idx in range(min(5, len(df_no_header))):
             potential_headers = df_no_header.iloc[row_idx].tolist()
             
@@ -549,19 +701,41 @@ def read_excel_with_proper_headers(content, sheet_name: Optional[str] = None):
             text_count = sum(1 for cell in potential_headers 
                            if cell is not None and isinstance(cell, str) and len(str(cell).strip()) > 0 and not str(cell).isdigit())
             
-            if text_count >= len(potential_headers) * 0.6:  # At least 60% text cells
-                # Use this row as headers
-                df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=row_idx, sheet_name=sheet_name)
-                
-                # Handle case where sheet_name doesn't exist (returns dict)
-                if isinstance(df, dict):
-                    first_sheet = list(df.keys())[0]
-                    df = df[first_sheet]
-                
-                df.columns = clean_column_names(df.columns)
-                df = df.dropna(how='all').reset_index(drop=True)
-                print(f"Used row {row_idx} as headers: {list(df.columns)}")
-                return df
+            # Count meaningful header patterns
+            header_patterns = ['floor', 'zone', 'brand', 'description', 'qty', 'quantity', 'rate', 'total', 'unit', 'colour', 'dimension', 'image', 'color', 'specification', 'spec']
+            pattern_matches = 0
+            unnamed_count = 0
+            
+            for cell in potential_headers:
+                if cell is not None and isinstance(cell, str):
+                    cell_lower = str(cell).lower().strip()
+                    if any(pattern in cell_lower for pattern in header_patterns):
+                        pattern_matches += 1
+                    if 'unnamed' in cell_lower:
+                        unnamed_count += 1
+            
+            # Calculate score
+            score = text_count + (pattern_matches * 3) - (unnamed_count * 2)
+            
+            print(f"Fallback row {row_idx}: text_count={text_count}, pattern_matches={pattern_matches}, unnamed_count={unnamed_count}, score={score}")
+            
+            if score > best_score and text_count >= len(potential_headers) * 0.4:  # At least 40% text cells
+                best_score = score
+                best_header_row = row_idx
+        
+        if best_score > 0:
+            # Use the best row as headers
+            df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=best_header_row, sheet_name=sheet_name)
+            
+            # Handle case where sheet_name doesn't exist (returns dict)
+            if isinstance(df, dict):
+                first_sheet = list(df.keys())[0]
+                df = df[first_sheet]
+            
+            df.columns = clean_column_names(df.columns)
+            df = df.dropna(how='all').reset_index(drop=True)
+            print(f"Used row {best_header_row} as headers: {list(df.columns)}")
+            return df
         
         # Final fallback: create default column names
         df = pd.read_excel(io.BytesIO(content), engine='openpyxl', header=0, sheet_name=sheet_name)
@@ -620,7 +794,14 @@ def download_file_from_url(url: str) -> tuple[bytes, str]:
             # Extract filename from URL
             filename = parsed_url.path.split('/')[-1]
             if not filename or '.' not in filename:
-                filename = "downloaded_file.xlsx"
+                # Infer extension from content-type if available
+                content_type = response.headers.get('content-type', '').lower()
+                if 'csv' in content_type:
+                    filename = "downloaded_file.csv"
+                elif 'pdf' in content_type:
+                    filename = "downloaded_file.pdf"
+                else:
+                    filename = "downloaded_file.xlsx"
         
         # Read content
         content = response.content
@@ -635,11 +816,37 @@ def download_file_from_url(url: str) -> tuple[bytes, str]:
             status_code=400,
             detail=f"Failed to download file from URL: {str(e)}"
         )
-    except Exception as e:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Error processing URL: {str(e)}"
-        )
+
+def detect_file_type_from_content(content: bytes, filename: str) -> str:
+    """
+    Best-effort detection of file type using filename and content signature.
+    Returns one of: 'excel', 'csv', 'pdf', 'unknown'.
+    """
+    name = filename.lower()
+    if name.endswith(('.xlsx', '.xls')):
+        return 'excel'
+    if name.endswith('.csv'):
+        return 'csv'
+    if name.endswith('.pdf'):
+        return 'pdf'
+
+    # Content-based detection
+    head = content[:4096]
+    try:
+        if head.startswith(b'%PDF'):
+            return 'pdf'
+        # XLSX is a zip; often starts with PK and contains 'xl/' entries
+        if head.startswith(b'PK'):
+            # Quick heuristic: presence of typical XLSX parts
+            if b'xl/' in head or b'[Content_Types].xml' in head:
+                return 'excel'
+        # Try CSV: decodable text with delimiters and newlines
+        text_sample = head.decode('utf-8', errors='ignore')
+        if ('\n' in text_sample or '\r' in text_sample) and (',' in text_sample or ';' in text_sample or '\t' in text_sample):
+            return 'csv'
+    except Exception:
+        pass
+    return 'unknown'
 
 def process_excel_content(content: bytes, filename: str, vendor_name: str, columns_to_include: Optional[List[str]] = None, sheet_name: Optional[str] = None):
     """
@@ -672,7 +879,11 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                 )
                 
         except Exception as e:
-            print(f"Enhanced reading failed, trying fallback: {e}")
+            error_msg = f"Enhanced reading failed: {str(e)}"
+            print(error_msg)
+            import traceback
+            print(f"Full traceback: {traceback.format_exc()}")
+            
             # Fallback to original method
             try:
                 df = pd.read_excel(io.BytesIO(content), engine='openpyxl', sheet_name=sheet_name)
@@ -685,7 +896,9 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                     print(f"Using sheet: {first_sheet}")
                 
                 trade_names = []
-            except Exception:
+            except Exception as fallback_error:
+                fallback_error_msg = f"Fallback reading also failed: {str(fallback_error)}"
+                print(fallback_error_msg)
                 try:
                     df = pd.read_excel(io.BytesIO(content), engine='xlrd', sheet_name=sheet_name)
                     
@@ -697,10 +910,12 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
                         print(f"Using sheet: {first_sheet}")
                     
                     trade_names = []
-                except Exception as fallback_error:
+                except Exception as final_error:
+                    final_error_msg = f"All reading methods failed. Original error: {error_msg}, Fallback error: {fallback_error_msg}, Final error: {str(final_error)}"
+                    print(final_error_msg)
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Failed to read Excel file: {str(fallback_error)}"
+                        detail=f"Failed to read Excel file: {final_error_msg}"
                     )
 
         # Always extract images from .xlsx files
@@ -1303,10 +1518,21 @@ async def upload_excel(
                     detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
                 )
         
-        # If no sheet_name is specified, process all sheets
+        # If no sheet_name is specified, process all sheets for Excel or handle CSV
         if not sheet_name:
-            print("No sheet_name specified, processing all sheets")
-            return process_all_sheets_content(content, file.filename, columns_to_include)
+            print("No sheet_name specified, detecting file type for processing")
+            file_type = detect_file_type_from_content(content, file.filename)
+            if file_type == 'excel':
+                print("Detected Excel file, processing all sheets")
+                return process_all_sheets_content(content, file.filename, columns_to_include)
+            if file_type == 'csv':
+                print("Detected CSV file, processing CSV")
+                result = process_csv_content(content, file.filename, columns_to_include)
+                # Standardize to match expected item schema
+                if result and "data" in result:
+                    result["data"] = [standardize_record_format(r) for r in result["data"]]
+                return result
+            raise HTTPException(status_code=400, detail=f"Unsupported file type for upload: {file.filename}")
         else:
             # Process the content using the shared function for single sheet
             return process_excel_content(content, file.filename, vendor_name, columns_to_include, sheet_name)
@@ -1348,7 +1574,7 @@ def standardize_record_format(record: dict) -> dict:
     # Field mapping for common variations
     field_mappings = {
         'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
-        'quantity': ['qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
+        'quantity': ['qty','Qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
@@ -1403,63 +1629,93 @@ def standardize_record_format(record: dict) -> dict:
 @app.post("/upload-all-sheets-from-url/")
 async def upload_all_sheets_from_url(
     file_url: str = Form(...),
+    vendor_name: str = Form(""),
     columns: Optional[str] = Form(None),
 ):
     """
-    Upload Excel file from URL and process all sheets, extracting vendor names from each sheet
+    Upload file from URL and process using the same logic as /uploades/files/ endpoint
     """
     try:
         print(f"=== upload-all-sheets-from-url endpoint called ===")
         print(f"file_url: {file_url}")
+        print(f"vendor_name: {vendor_name}")
         print(f"columns parameter: {columns}")
-        print(f"columns type: {type(columns)}")
         
         # Download file from URL
         print(f"Downloading file from URL: {file_url}")
         content, filename = download_file_from_url(file_url)
-
-        # Parse columns parameter if provided
-        columns_to_include = None
-        if columns:
+        
+        # Determine file type using both filename and content
+        file_type = detect_file_type_from_content(content, filename)
+        print(f"Detected file type: {file_type}")
+        
+        # Process based on file type using the same logic as /uploades/files/
+        if file_type == 'excel':
+            # Use ExcelProcessor for Excel files
             try:
-                print(f"Parsing columns JSON: {columns}")
-                columns_to_include = json.loads(columns)
-                print(f"Parsed columns_to_include: {columns_to_include}")
-                print(f"Type: {type(columns_to_include)}")
-                if not isinstance(columns_to_include, list):
-                    raise ValueError("Columns must be a list")
-            except (json.JSONDecodeError, ValueError) as e:
+                result = excel_processor.process_single_excel_file(content, filename, vendor_name)
+                # Standardize all records to the required format
+                standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
+                print("Standardized records:", standardized_records[:2])  # Print first 2 records as sample
+                
+                return {
+                    "file_type": "excel",
+                    "filename": filename,
+                    "status": result["status"],
+                    "vendor_name": result.get("vendor_name", vendor_name),
+                    "total_records": result.get("total_records", 0),
+                    "data": standardized_records,
+                    "columns": result.get("columns", []),
+                    "images": result.get("images", []),
+                    "trade_names": result.get("trade_names", [])
+                }
+            except Exception as e:
+                print(f"Error processing Excel file: {traceback.format_exc()}")
                 raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid columns format. Please provide a JSON array of column names. Error: {str(e)}"
+                    status_code=500,
+                    detail=f"Excel processing error: {str(e)}"
                 )
-        result = process_all_sheets_content(content, filename, columns_to_include)
-        # Standardize all records in the result
-        if result and "data" in result:
-            standardized_records = [standardize_record_format(record) for record in result["data"]]
-            result["data"] = standardized_records
-        return result
-        
-        print(f"Final columns_to_include: {columns_to_include}")
-        
-        # Process all sheets using the new function
-        if filename.lower().endswith(('.xlsx', '.xls')):
-            response_data = process_all_sheets_content(content, filename, columns_to_include)
-            response_data["file_type"] = "excel"
-            return response_data
-        elif filename.lower().endswith('.pdf'):
+                
+        elif file_type == 'csv':
+            # Process CSV using the CSV processor
             try:
-                result = pdf_processor.process_pdf(content, "")
+                result = process_csv_content(content, filename, None)  # columns filtering handled in process_csv_content
+                # Standardize all records to the required format
+                standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
+                
+                return {
+                    "file_type": "csv",
+                    "filename": filename,
+                    "status": result["status"],
+                    "vendor_name": vendor_name,
+                    "total_records": result.get("total_records", 0),
+                    "data": standardized_records,
+                    "columns": result.get("columns", []),
+                    "images": [],
+                    "trade_names": []
+                }
+            except Exception as e:
+                print(f"Error processing CSV file: {traceback.format_exc()}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"CSV processing error: {str(e)}"
+                )
+                
+        elif file_type == 'pdf':
+            # Use PDFProcessor for PDF files
+            try:
+                result = pdf_processor.process_pdf(content, vendor_name)
                 return {
                     "file_type": "pdf",
                     "filename": filename,
                     "status": "success",
+                    "vendor_name": vendor_name,
                     "vendor_details": result["vendor_details"],
                     "tables_found": result["total_tables"],
                     "tables": result["tables"]
                 }
             except Exception as e:
-                print(f"Error processing PDF: {traceback.format_exc()}")
+                print(f"Error processing PDF file: {traceback.format_exc()}")
                 raise HTTPException(
                     status_code=500,
                     detail=f"PDF processing error: {str(e)}"
@@ -1467,14 +1723,14 @@ async def upload_all_sheets_from_url(
         else:
             raise HTTPException(
                 status_code=400,
-                detail=f"Unsupported file type: {filename}"
+                detail=f"Unsupported or unknown file type for: {filename}"
             )
 
     except HTTPException as he:
         raise he
     except Exception as e:
         # Log the full error for debugging
-        print(f"Error processing all sheets from URL: {traceback.format_exc()}")
+        print(f"Error processing file from URL: {traceback.format_exc()}")
         
         raise HTTPException(
             status_code=500,
@@ -1512,8 +1768,10 @@ async def test_url(file_url: str = Form(...)):
         response = requests.head(file_url, timeout=10)
         if response.status_code == 200:
             content_type = response.headers.get('content-type', '').lower()
-            if 'excel' in content_type or 'spreadsheet' in content_type or file_url.endswith(('.xlsx', '.xls')):
+            if ('excel' in content_type or 'spreadsheet' in content_type or file_url.endswith(('.xlsx', '.xls'))):
                 return {"status": "success", "message": "URL is accessible and contains an Excel file"}
+            if ('csv' in content_type or file_url.endswith('.csv')):
+                return {"status": "success", "message": "URL is accessible and contains a CSV file"}
             else:
                 return {"status": "warning", "message": "URL is accessible but may not contain an Excel file"}
         else:
