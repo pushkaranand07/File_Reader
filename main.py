@@ -182,7 +182,13 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         r'notes|remarks|comments|description|details': 'notes',
         
         # Location columns
-        r'location|place|area|zone|floor|room|Floor|Zone': 'location',
+        r'location|place|room': 'location',
+        
+        # Floor columns
+        r'floor|Floor|level|Level|storey|Storey': 'floor',
+        
+        # Zone columns  
+        r'zone|Zone|area|Area|section|Section': 'zone',
         
         # Unit columns
         r'unit|uom|measurement|size|dimension|Unit': 'unit',
@@ -1146,33 +1152,63 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
                 # Map available columns to standard names
                 column_mapping, unmapped_columns = map_columns_to_standard(df_columns)
                 print(f"Column mapping for sheet '{sheet_data['sheet_name']}': {column_mapping}")
+                print(f"Unmapped columns: {unmapped_columns}")
                 
                 # Find matching columns using the mapping system
                 matched_columns = []
                 missing_columns = []
                 column_rename_mapping = {}  # Track how to rename columns
+
+                print(f"Columns to include: {columns_to_include}")
+                print(f"Available columns in DataFrame: {df_columns}")
+                print(f"Column mapping: {column_mapping}")
                 
                 for requested_col in columns_to_include:
+                    print(f"Looking for column: '{requested_col}'")
                     # First, try exact match
                     if requested_col in df_columns:
+                        print(f"Found exact match for '{requested_col}'")
                         matched_columns.append(requested_col)
                         # Keep the original name if it matches exactly
                         column_rename_mapping[requested_col] = requested_col
                         print(f"Exact match found for '{requested_col}' in sheet '{sheet_data['sheet_name']}'")
                     else:
-                        # Try to find a match using the mapping system
+                        # Try case-insensitive match first
                         found_match = False
-                        print(f"Looking for match for '{requested_col}' in column mapping: {column_mapping}")
-                        
-                        for actual_col, standard_col in column_mapping.items():
-                            print(f"Checking if '{standard_col}' == '{requested_col}' or '{actual_col.lower()}' == '{requested_col.lower()}'")
-                            if standard_col == requested_col:
-                                matched_columns.append(actual_col)
-                                # Rename the actual column to the requested standard name
-                                column_rename_mapping[actual_col] = requested_col
+                        print(f"Trying case-insensitive match for '{requested_col}' against columns: {df_columns}")
+                        for col in df_columns:
+                            print(f"  Comparing '{col.lower()}' with '{requested_col.lower()}'")
+                            if col.lower() == requested_col.lower():
+                                print(f"Found case-insensitive match: '{col}' matches '{requested_col}'")
+                                matched_columns.append(col)
+                                column_rename_mapping[col] = requested_col
                                 found_match = True
-                                print(f"Found match: '{actual_col}' -> '{requested_col}' (via standard mapping)")
+                                print(f"Case-insensitive match found for '{requested_col}' -> '{col}' in sheet '{sheet_data['sheet_name']}'")
                                 break
+                        
+                        if not found_match:
+                            # Try to find a match using the mapping system
+                            print(f"Looking for match for '{requested_col}' in column mapping: {column_mapping}")
+                            
+                            for actual_col, standard_col in column_mapping.items():
+                                print(f"Checking if '{standard_col}' == '{requested_col}' or '{actual_col.lower()}' == '{requested_col.lower()}'")
+                                if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                                    matched_columns.append(actual_col)
+                                    # Rename the actual column to the requested standard name
+                                    column_rename_mapping[actual_col] = requested_col
+                                    found_match = True
+                                    print(f"Found match: '{actual_col}' -> '{requested_col}' (via standard mapping)")
+                                    break
+                            
+                            # Additional check: if standard_col matches requested_col, but actual_col case doesn't match
+                            if not found_match:
+                                for actual_col, standard_col in column_mapping.items():
+                                    if standard_col.lower() == requested_col.lower():
+                                        matched_columns.append(actual_col)
+                                        column_rename_mapping[actual_col] = requested_col
+                                        found_match = True
+                                        print(f"Found case-insensitive match via mapping: '{actual_col}' -> '{requested_col}' (standard: '{standard_col}')")
+                                        break
                         
                         if not found_match:
                             missing_columns.append(requested_col)
@@ -1641,6 +1677,8 @@ def standardize_record_format(record: dict) -> dict:
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
         'unit': ['unit', 'uom', 'measurement', 'units'],
+        'floor': ['floor', 'Floor', 'Floor_', 'level', 'Level', 'Level_', 'storey', 'Storey', 'Storey_'],
+        'zone': ['zone', 'Zone', 'Zone_', 'area', 'Area', 'Area_', 'section', 'Section', 'Section_'],
         'images': ['image', 'images', 'photo', 'photos', 'picture', 'pictures', 'img', 'imgs']
         # Removed 'total' mapping as we want to prioritize price/rate
     }
@@ -1974,6 +2012,22 @@ async def unified_upload(
             status_code=500, detail=f"Error processing files: {str(e)}"
         )
 
+def test_column_mapping():
+    """Test function to verify column mapping works correctly"""
+    print("=== Testing Column Mapping ===")
+    
+    # Test columns that might be in Excel
+    test_columns = ["Floor", "Zone", "Unit", "Qty", "Total"]
+    print(f"Test columns: {test_columns}")
+    
+    column_mapping, unmapped = map_columns_to_standard(test_columns)
+    print(f"Column mapping result: {column_mapping}")
+    print(f"Unmapped columns: {unmapped}")
+    print("=== End Column Mapping Test ===")
+
 if __name__ == "__main__":
+    # Run test first
+    test_column_mapping()
+    
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
