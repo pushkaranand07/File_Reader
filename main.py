@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 import pandas as pd
 import io
 import traceback
+import os
 from typing import Dict, List, Optional
 from openpyxl import load_workbook
 import re
@@ -48,9 +49,9 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
             ws = wb.active
             print(f"Analyzing headers in active sheet: {ws.title}")
         
-        # Get all rows with data
+        # Get first 10 rows with data for header detection
         data_rows = []
-        for row in ws.iter_rows(values_only=True, max_row=20):  # Check first 20 rows
+        for row in ws.iter_rows(values_only=True, max_row=10):  # Check first 10 rows only
             if any(cell for cell in row if cell is not None and str(cell).strip()):
                 data_rows.append([str(cell).strip() if cell is not None else "" for cell in row])
         
@@ -69,6 +70,7 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
         best_header_row = 0
         best_score = 0
         
+        # First check: Look for header patterns in first 10 rows
         for row_idx, row in enumerate(data_rows):
             score = 0
             non_empty_cells = 0
@@ -631,6 +633,7 @@ def read_excel_with_proper_headers(content, sheet_name: Optional[str] = None):
     try:
         # Step 1: Detect header row
         result = detect_excel_headers(content, sheet_name)
+        print(f"ResultHeaderrrrr: {result}")
         if len(result) == 3:
             detected_headers, header_row_idx, error_msg = result
             if error_msg:
@@ -1099,9 +1102,196 @@ def process_excel_content(content: bytes, filename: str, vendor_name: str, colum
             detail=f"Internal server error: {str(e)}"
         )
 
+def extract_vendor_name_from_csv(df: pd.DataFrame, filename: str) -> str:
+    """
+    Extract vendor name from CSV data or use filename as fallback
+    """
+    try:
+        # Look for common vendor name columns
+        vendor_columns = ['vendor', 'vendor_name', 'trade_name', 'company', 'company_name', 'supplier', 'supplier_name']
+        
+        for col in vendor_columns:
+            if col in df.columns:
+                # Get the first non-null value
+                vendor_value = df[col].dropna().iloc[0] if not df[col].dropna().empty else None
+                if vendor_value and str(vendor_value).strip():
+                    return str(vendor_value).strip()
+        
+        # If no vendor column found, try to find it in any column that might contain vendor info
+        for col in df.columns:
+            if any(keyword in col.lower() for keyword in ['vendor', 'trade', 'company', 'supplier']):
+                vendor_value = df[col].dropna().iloc[0] if not df[col].dropna().empty else None
+                if vendor_value and str(vendor_value).strip():
+                    return str(vendor_value).strip()
+        
+        # Fallback to filename without extension
+        return os.path.splitext(filename)[0]
+        
+    except Exception as e:
+        print(f"Error extracting vendor name from CSV: {e}")
+        # Fallback to filename without extension
+        return os.path.splitext(filename)[0]
+
+def process_csv_as_single_sheet(content: bytes, filename: str, columns_to_include: Optional[List[str]] = None):
+    """
+    Process CSV file as a single sheet and return data in the same format as Excel processing
+    """
+    try:
+        print(f"=== Processing CSV as single sheet ===")
+        print(f"Filename: {filename}")
+        print(f"Columns to include: {columns_to_include}")
+        
+        # Read CSV data
+        df = read_csv_with_clean_headers(content)
+        if df.empty:
+            raise HTTPException(
+                status_code=400,
+                detail="No data found in CSV file"
+            )
+
+        # Extract vendor name (try to find it in the data or use filename)
+        vendor_name = extract_vendor_name_from_csv(df, filename)
+        
+        # Add trade_name and sheet name to DataFrame
+        df['trade_name'] = vendor_name
+        df['sheet_name'] = 'Sheet1'  # CSV files are treated as single sheet
+        
+        # Filter columns if specified
+        if columns_to_include:
+            print(f"=== COLUMN FILTERING ENABLED ===")
+            print(f"Filtering columns to include: {columns_to_include}")
+            
+            df_columns = df.columns.tolist()
+            print(f"Processing CSV with columns: {df_columns}")
+            
+            # Map available columns to standard names
+            column_mapping, unmapped_columns = map_columns_to_standard(df_columns)
+            print(f"Column mapping: {column_mapping}")
+            print(f"Unmapped columns: {unmapped_columns}")
+            
+            # Find matching columns using the mapping system
+            matched_columns = []
+            missing_columns = []
+            column_rename_mapping = {}  # Track how to rename columns
+
+            print(f"Columns to include: {columns_to_include}")
+            print(f"Available columns in DataFrame: {df_columns}")
+            print(f"Column mapping: {column_mapping}")
+            
+            for requested_col in columns_to_include:
+                print(f"Looking for column: '{requested_col}'")
+                # First, try exact match
+                if requested_col in df_columns:
+                    print(f"Found exact match for '{requested_col}'")
+                    matched_columns.append(requested_col)
+                    column_rename_mapping[requested_col] = requested_col
+                    print(f"Exact match found for '{requested_col}' in CSV")
+                else:
+                    # Try case-insensitive match first
+                    found_match = False
+                    print(f"Trying case-insensitive match for '{requested_col}' against columns: {df_columns}")
+                    for col in df_columns:
+                        print(f"  Comparing '{col.lower()}' with '{requested_col.lower()}'")
+                        if col.lower() == requested_col.lower():
+                            print(f"Found case-insensitive match: '{col}' matches '{requested_col}'")
+                            matched_columns.append(col)
+                            column_rename_mapping[col] = requested_col
+                            found_match = True
+                            print(f"Case-insensitive match found for '{requested_col}' -> '{col}' in CSV")
+                            break
+                    
+                    if not found_match:
+                        # Try to find a match using the mapping system
+                        print(f"Looking for match for '{requested_col}' in column mapping: {column_mapping}")
+                        
+                        for actual_col, standard_col in column_mapping.items():
+                            print(f"Checking if '{standard_col}' == '{requested_col}' or '{actual_col.lower()}' == '{requested_col.lower()}'")
+                            if standard_col == requested_col or actual_col.lower() == requested_col.lower():
+                                matched_columns.append(actual_col)
+                                column_rename_mapping[actual_col] = requested_col
+                                found_match = True
+                                print(f"Found match: '{actual_col}' -> '{requested_col}' (via standard mapping)")
+                                break
+                        
+                        if not found_match:
+                            missing_columns.append(requested_col)
+                            print(f"Column '{requested_col}' not found in CSV")
+            
+            print(f"Matched columns: {matched_columns}")
+            print(f"Missing columns: {missing_columns}")
+            print(f"Column rename mapping: {column_rename_mapping}")
+            
+            if missing_columns:
+                print(f"WARNING: Some requested columns were not found: {missing_columns}")
+            
+            if matched_columns:
+                # Filter DataFrame to only include matched columns
+                df = df[matched_columns]
+                
+                # Rename columns according to mapping
+                if column_rename_mapping:
+                    df = df.rename(columns=column_rename_mapping)
+                    print(f"Renamed columns: {column_rename_mapping}")
+            else:
+                print("No columns matched the filter criteria, returning all columns")
+        
+        # Convert to records
+        all_df = df.replace({pd.NaT: None})
+        try:
+            records = json.loads(all_df.to_json(orient='records', date_format='iso'))
+        except Exception as e:
+            print(f"JSON conversion error for CSV: {e}")
+            # Manual conversion fallback
+            records = []
+            for _, row in df.iterrows():
+                record = {}
+                for col, value in row.items():
+                    if pd.isna(value):
+                        record[col] = None
+                    elif isinstance(value, (datetime, date)):
+                        record[col] = value.isoformat()
+                    else:
+                        record[col] = value
+                records.append(record)
+        
+        # Create sheet data structure consistent with Excel processing
+        sheet_data = {
+            "sheet_name": "Sheet1",
+            "trade_name": vendor_name,
+            "columns": df.columns.tolist(),
+            "record_count": len(df),
+            "records": records,
+            "trade_names": [{"sheet_name": "Sheet1", "trade_name": vendor_name}],
+            "trade_names_list": [vendor_name]
+        }
+        
+        # Return in the same format as Excel processing
+        result = {
+            "success": True,
+            "message": f"Successfully processed CSV file: {filename}",
+            "data": [sheet_data],  # Single sheet for CSV
+            "total_sheets": 1,
+            "total_records": len(records),
+            "images": []  # CSV files don't have images
+        }
+        
+        print(f"=== CSV Processing Complete ===")
+        print(f"Processed {len(records)} records from CSV file")
+        print(f"Columns: {df.columns.tolist()}")
+        
+        return result
+        
+    except Exception as e:
+        print(f"Error processing CSV file: {traceback.format_exc()}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"CSV processing error: {str(e)}"
+        )
+
 def process_all_sheets_content(content: bytes, filename: str, columns_to_include: Optional[List[str]] = None):
     """
-    Process all sheets from Excel content and return structured data for each sheet
+    Process all sheets from Excel content and return structured data for each sheet.
+    Also handles CSV files as single sheet.
     """
     try:
         print(f"=== Starting process_all_sheets_content ===")
@@ -1113,7 +1303,7 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
         if not filename.lower().endswith(('.xlsx', '.xls','.csv')):
             raise HTTPException(
                 status_code=400,
-                detail="Only Excel files (.xlsx, .xls ,.csv) are allowed"
+                detail="Only Excel files (.xlsx, .xls) and CSV files (.csv) are allowed"
             )
 
         # Validate file content
@@ -1123,7 +1313,12 @@ def process_all_sheets_content(content: bytes, filename: str, columns_to_include
                 detail="File is empty"
             )
 
-        # Read all sheets with vendor names
+        # Handle CSV files differently
+        if filename.lower().endswith('.csv'):
+            print(f"Processing CSV file: {filename}")
+            return process_csv_as_single_sheet(content, filename, columns_to_include)
+
+        # Read all sheets with vendor names for Excel files
         print(f"Processing all sheets from Excel file: {filename}")
         all_sheets_data = read_all_sheets_with_vendor_names(content)
         
@@ -1792,21 +1987,31 @@ async def upload_all_sheets_from_url(
         elif file_type == 'csv':
             # Process CSV using the CSV processor
             try:
-                result = process_csv_content(content, filename, None)  # columns filtering handled in process_csv_content
-                # Standardize all records to the required format
-                standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
-                
-                return {
-                    "file_type": "csv",
-                    "filename": filename,
-                    "status": result["status"],
-                    "vendor_name": vendor_name,
-                    "total_records": result.get("total_records", 0),
-                    "data": standardized_records,
-                    "columns": result.get("columns", []),
-                    "trade_names": []
-                }
+                return process_all_sheets_content(content, filename, columns_to_include)
             except Exception as e:
+                print(f"Error processing Excel file: {traceback.format_exc()}")
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"CSV processing error: {str(e)}"
+                )
+
+
+            # try:
+            #     result = process_csv_content(content, filename, None)  # columns filtering handled in process_csv_content
+            #     # Standardize all records to the required format
+            #     standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
+                
+            #     return {
+            #         "file_type": "csv",
+            #         "filename": filename,
+            #         "status": result["status"],
+            #         "vendor_name": vendor_name,
+            #         "total_records": result.get("total_records", 0),
+            #         "data": standardized_records,
+            #         "columns": result.get("columns", []),
+            #         "trade_names": []
+            #     }
+            # except Exception as e:
                 print(f"Error processing CSV file: {traceback.format_exc()}")
                 raise HTTPException(
                     status_code=500,
