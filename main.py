@@ -2114,21 +2114,7 @@ async def upload_all_sheets_from_url(
                 )
 
 
-            # try:
-            #     result = process_csv_content(content, filename, None)  # columns filtering handled in process_csv_content
-            #     # Standardize all records to the required format
-            #     standardized_records = [standardize_record_format(item) for item in result.get("data", [])]
-                
-            #     return {
-            #         "file_type": "csv",
-            #         "filename": filename,
-            #         "status": result["status"],
-            #         "vendor_name": vendor_name,
-            #         "total_records": result.get("total_records", 0),
-            #         "data": standardized_records,
-            #         "columns": result.get("columns", []),
-            #         "trade_names": []
-            #     }
+           
             # except Exception as e:
                 print(f"Error processing CSV file: {traceback.format_exc()}")
                 raise HTTPException(
@@ -2179,30 +2165,7 @@ async def upload_all_sheets_from_url(
             detail=f"Internal server error: {str(e)}"
         )
 
-# Add a test endpoint to check if server is running
-@app.get("/")
-async def root():
-    return {
-        "message": "Excel Upload API is running", 
-        "status": "healthy",
-        "features": {
-            "single_sheet_processing": "Process specific sheet with vendor name parameter",
-            "all_sheets_processing": "Process all sheets and extract vendor names from each sheet",
-            "vendor_name_extraction": "Automatically extract vendor names from sheet content",
-            "trade_name_extraction": "Extract trade names from merged cells and descriptions",
-            "column_mapping": "Map columns to standard names",
-            "image_extraction": "Extract images from Excel files"
-        },
-        "endpoints": {
-            "upload": "/upload/ - Upload file and process single sheet or all sheets",
-            "upload_all_sheets_from_url": "/upload-all-sheets-from-url/ - Upload from URL and process all sheets",
-            "list_sheets": "/list-sheets/ - List available sheets in Excel file",
-            "pdf_upload": "/pdf/upload/ - Upload and process a PDF file",
-            "pdf_extract_text": "/pdf/extract-text/ - Extract raw text from PDF file",
-            "pdf_extract_tables": "/pdf/extract-tables/ - Extract only table data from PDF file",
-            "pdf_extract_vendor_details": "/pdf/extract-vendor-details/ - Extract only vendor details from PDF file"
-        }
-    }
+
 
 @app.post("/test-url/")
 async def test_url(file_url: str = Form(...)):
