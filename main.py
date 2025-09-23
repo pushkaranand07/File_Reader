@@ -2146,7 +2146,7 @@ async def upload_all_sheets_from_url(
                     "status": "success",
                     "vendor_name": vendor_name,
                     "vendor_details": result["vendor_details"],
-                    "tables_found": result["total_tables"],
+                    # "tables_found": result["total_tables"],
                     "tables": result["tables"]
                 }
             except Exception as e:
@@ -2248,7 +2248,7 @@ async def unified_upload(
                     "filename": pdf_file.filename,
                     "status": "success",
                     "vendor_details": result["vendor_details"],
-                    "tables_found": result["total_tables"],
+                    # "tables_found": result["total_tables"],
                     "tables": result["tables"]
                 })
             except Exception as e:
@@ -2318,6 +2318,26 @@ async def unified_upload(
         total_files = len(files)
         successful_results = [r for r in results if r.get("status") == "success"]
         failed_results = [r for r in results if r.get("status") == "error"]
+
+        # Aggregate all row data at the root level and remove nested data from results
+        top_level_data = []
+        cleaned_results = []
+        for item in results:
+            item_copy = dict(item)
+            # If PDF tables present, flatten their records
+            if "tables" in item_copy and isinstance(item_copy["tables"], list):
+                for tbl in item_copy["tables"]:
+                    # Each tbl is expected to have a 'data' key with list of rows
+                    rows = tbl.get("data") if isinstance(tbl, dict) else None
+                    if isinstance(rows, list):
+                        top_level_data.extend(rows)
+                item_copy.pop("tables", None)
+            # If direct data present (e.g., excel), move it to root
+            if "data" in item_copy and isinstance(item_copy["data"], list):
+                top_level_data.extend(item_copy["data"])
+                item_copy.pop("data", None)
+            cleaned_results.append(item_copy)
+
         return {
             "status": "completed",
             "summary": {
@@ -2328,7 +2348,8 @@ async def unified_upload(
                 "excel_files": len(excel_files),
                 "unsupported_files": len(unsupported_files)
             },
-            "results": results
+            "results": cleaned_results,
+            "data": top_level_data
         }
     except Exception as e:
         raise HTTPException(

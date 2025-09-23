@@ -912,8 +912,8 @@ class PDFProcessor:
                 
                 for table_info in page_tables:
                     tables.append({
-                        "page": page_num,
-                        "table_index": table_info["table_index"],
+                        # "page": page_num,
+                        # "table_index": table_info["table_index"],
                         "data": [table_info["header"]] + table_info["data_rows"]  # Include header as first row
                     })
         
