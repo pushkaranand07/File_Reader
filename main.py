@@ -2140,14 +2140,21 @@ async def upload_all_sheets_from_url(
             # Use PDFProcessor for PDF files
             try:
                 result = pdf_processor.process_pdf(content, vendor_name)
+                # Flatten table rows into top-level data and omit nested tables
+                top_level_data = []
+                tables_list = result.get("tables", [])
+                if isinstance(tables_list, list):
+                    for tbl in tables_list:
+                        rows = tbl.get("data") if isinstance(tbl, dict) else None
+                        if isinstance(rows, list):
+                            top_level_data.extend(rows)
                 return {
                     "file_type": "pdf",
                     "filename": filename,
                     "status": "success",
                     "vendor_name": vendor_name,
                     "vendor_details": result["vendor_details"],
-                    # "tables_found": result["total_tables"],
-                    "tables": result["tables"]
+                    "data": top_level_data
                 }
             except Exception as e:
                 print(f"Error processing PDF file: {traceback.format_exc()}")
