@@ -282,9 +282,91 @@ def read_csv_with_clean_headers(content: bytes) -> pd.DataFrame:
     Read CSV content into a DataFrame, clean headers, drop empty rows, and reset index.
     """
     try:
-        df = pd.read_csv(io.BytesIO(content))
+        # Preview without headers to detect the true header row
+        preview = pd.read_csv(io.BytesIO(content), header=None, nrows=20)
+        if preview.empty:
+            return preview
+
+        # Normalize preview rows to strings
+        data_rows = preview.fillna("").astype(str).applymap(lambda x: x.strip()).values.tolist()
+
+        # Patterns similar to Excel header detection
+        header_patterns = [
+            r'^s\.?no\.?', r'^sr\.?no\.?', r'^sr$', r'^serial', r'^name', r'^item',
+            r'^product', r'^description', r'^description\s*/\s*specification', r'^specification', r'^spec',
+            r'^qty$', r'^qty', r'^quantity', r'^price', r'^rate', r'^unit\s*price', r'^unit[_\s]?rate',
+            r'^total', r'^image', r'^photo', r'^picture', r'^floor', r'^zone', r'^brand', r'^unit$', r'^uom', r'^dimension', r'^colour', r'^color'
+        ]
+
+        def score_row(row: list[str]) -> tuple[int, int, int]:
+            score = 0
+            non_empty = 0
+            matches = 0
+            for cell in row:
+                if cell:
+                    non_empty += 1
+                    lower = cell.lower().strip()
+                    for pat in header_patterns:
+                        if re.match(pat, lower):
+                            score += 3
+                            matches += 1
+                            break
+                    if len(cell) < 50 and not lower.isdigit():
+                        score += 1
+            if matches >= 3:
+                score += matches * 2
+            if non_empty >= 3:
+                score += non_empty
+            if matches >= 4:
+                score += 10
+            return score, non_empty, matches
+
+        # Skip banner rows (<=2 non-empty cells) if next row looks like headers
+        chosen_headers = None
+        chosen_idx = 0
+        for i in range(min(len(data_rows) - 1, 10)):
+            row = data_rows[i]
+            next_row = data_rows[i + 1]
+            non_empty_in_row = sum(1 for c in row if isinstance(c, str) and c.strip())
+            _, _, next_matches = score_row(next_row)
+            if non_empty_in_row <= 2 and next_matches >= 3:
+                chosen_headers = next_row
+                chosen_idx = i + 1
+                break
+
+        if chosen_headers is None:
+            best_score = 0
+            best_idx = 0
+            for idx, row in enumerate(data_rows[:10]):
+                score, non_empty, _ = score_row(row)
+                if score > best_score and non_empty >= 2:
+                    best_score = score
+                    best_idx = idx
+            chosen_headers = data_rows[best_idx] if best_score > 0 else None
+            chosen_idx = best_idx
+
+        if chosen_headers:
+            # Read full CSV without header and build DataFrame from detected header row
+            df_raw = pd.read_csv(io.BytesIO(content), header=None)
+            start = chosen_idx + 1
+            if start < len(df_raw):
+                df = df_raw.iloc[start:].reset_index(drop=True)
+            else:
+                df = pd.DataFrame()
+
+            headers = [str(h).strip() for h in chosen_headers]
+            if len(headers) >= len(df.columns):
+                df.columns = headers[:len(df.columns)]
+            else:
+                extended = headers + [f"Column_{i+1}" for i in range(len(headers), len(df.columns))]
+                df.columns = extended[:len(df.columns)]
+        else:
+            # Fallback to pandas default header
+            df = pd.read_csv(io.BytesIO(content))
+
         if df.empty:
             return df
+
         df.columns = clean_column_names(df.columns)
         df = df.dropna(how='all').reset_index(drop=True)
         return df
@@ -1235,24 +1317,60 @@ def process_csv_as_single_sheet(content: bytes, filename: str, columns_to_includ
             else:
                 print("No columns matched the filter criteria, returning all columns")
         
-        # Convert to records
+        # Identify image-like columns
+        image_columns = [c for c in df.columns if any(k in c.lower() for k in ['image', 'photo', 'picture'])]
+
+        # Helpers for image handling (lightweight and best-effort)
+        def looks_like_data_url(s: str) -> bool:
+            return isinstance(s, str) and s.strip().lower().startswith('data:image')
+
+        def is_http_url(s: str) -> bool:
+            return isinstance(s, str) and (s.startswith('http://') or s.startswith('https://'))
+
+        def fetch_url_as_base64(url: str) -> Optional[str]:
+            try:
+                import requests, base64
+                resp = requests.get(url, timeout=5)
+                if resp.status_code == 200 and resp.content:
+                    b64 = base64.b64encode(resp.content).decode('utf-8')
+                    # Try to infer mime from url or header
+                    mime = resp.headers.get('Content-Type', 'image/png')
+                    if not mime or 'image' not in mime:
+                        mime = 'image/png'
+                    return f"data:{mime};base64,{b64}"
+            except Exception as _e:
+                pass
+            return None
+
+        # Convert to records and attach images array
         all_df = df.replace({pd.NaT: None})
-        try:
-            records = json.loads(all_df.to_json(orient='records', date_format='iso'))
-        except Exception as e:
-            print(f"JSON conversion error for CSV: {e}")
-            # Manual conversion fallback
-            records = []
-            for _, row in df.iterrows():
-                record = {}
-                for col, value in row.items():
-                    if pd.isna(value):
-                        record[col] = None
-                    elif isinstance(value, (datetime, date)):
-                        record[col] = value.isoformat()
-                    else:
-                        record[col] = value
-                records.append(record)
+        records = []
+        for _, row in all_df.iterrows():
+            record = {}
+            for col, value in row.items():
+                if pd.isna(value):
+                    record[col] = None
+                elif isinstance(value, (datetime, date)):
+                    record[col] = value.isoformat()
+                else:
+                    record[col] = value
+
+            # Build images array from image-like columns
+            images: List[str] = []
+            for col in image_columns:
+                val = record.get(col)
+                if not val:
+                    continue
+                val_str = str(val).strip()
+                if looks_like_data_url(val_str):
+                    images.append(val_str)
+                elif is_http_url(val_str):
+                    b64 = fetch_url_as_base64(val_str)
+                    images.append(b64 or val_str)  # fallback to URL if fetch failed
+                else:
+                    images.append(val_str)
+            record['images'] = images
+            records.append(record)
         
         # Create sheet data structure consistent with Excel processing
         sheet_data = {
