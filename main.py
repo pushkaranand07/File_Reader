@@ -62,31 +62,10 @@ def detect_excel_headers(content, sheet_name: Optional[str] = None):
         header_patterns = [
             r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^name', r'^item', 
             r'^product', r'^description', r'^qty', r'^quantity', r'^price', 
-            r'^rate', r'^amount', r'^total', r'^email', r'^phone', r'^address',
+            r'^rate', r'^unit\s*price', r'^unit[_\s]?rate', r'^amount', r'^total', r'^email', r'^phone', r'^address',
             r'^#', r'^no\.?', r'^floor', r'^zone', r'^brand', r'^unit', r'^colour', r'^dimension',  # ADDED MORE PATTERNS
             r'^image', r'^color', r'^specification', r'^spec'  # ADDED MORE PATTERNS
         ]
-        
-        # Pre-check: if a row is mostly 'Unnamed' (placeholders), but the next row
-        # contains meaningful header keywords, use the next row as headers
-        for i in range(min(len(data_rows) - 1, 10)):
-            row = data_rows[i]
-            next_row = data_rows[i + 1]
-            total_cells = max(1, len(row))
-            unnamed_count = sum(1 for c in row if isinstance(c, str) and 'unnamed' in c.lower())
-            # Count header-like matches in next row
-            next_matches = 0
-            for cell in next_row:
-                if not cell:
-                    continue
-                cell_lower = cell.lower().strip()
-                for pattern in header_patterns:
-                    if re.match(pattern, cell_lower):
-                        next_matches += 1
-                        break
-            if unnamed_count / total_cells >= 0.5 and next_matches >= 3:
-                print(f"Skipping placeholder row {i} (mostly 'Unnamed'); using row {i+1} as headers")
-                return next_row, i + 1
         
         best_header_row = 0
         best_score = 0
@@ -188,7 +167,7 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
         r's\.?no\.?|sr\.?no\.?|sr|serial|id|#|no\.?': 'serial_number',
         r'name|item|product|description|description_&_specification|title': 'name',
         r'qty|quantity|amount|count|area|Area|number|estimated_total': 'quantity',
-        r'price|rate|cost|unit_price|unit_rate': 'price',
+        r'price|rate|cost|unit\s*price|unit[_\s]?rate': 'rate',
         r'total|amount|sum|value': 'total',
         r'date|time|created|updated': 'date',
         
@@ -303,96 +282,9 @@ def read_csv_with_clean_headers(content: bytes) -> pd.DataFrame:
     Read CSV content into a DataFrame, clean headers, drop empty rows, and reset index.
     """
     try:
-        # First, try to detect header row like we do for Excel
-        preview = pd.read_csv(io.BytesIO(content), header=None, nrows=20)
-        if preview.empty:
-            return preview
-
-        # Convert preview to list of strings for analysis
-        data_rows = preview.fillna("").astype(str).applymap(lambda x: x.strip()).values.tolist()
-
-        # Header detection patterns
-        header_patterns = [
-            r'^s\.?no\.?', r'^sr\.?no\.?', r'^serial', r'^name', r'^item',
-            r'^product', r'^description', r'^qty', r'^quantity', r'^price',
-            r'^rate', r'^amount', r'^total', r'^email', r'^phone', r'^address',
-            r'^#', r'^no\.?', r'^floor', r'^zone', r'^brand', r'^unit', r'^colour', r'^dimension',
-            r'^image', r'^color', r'^specification', r'^spec'
-        ]
-
-        def score_row(row: list[str]) -> tuple[int, int, int]:
-            score = 0
-            non_empty = 0
-            matches = 0
-            for cell in row:
-                if cell:
-                    non_empty += 1
-                    cell_lower = cell.lower().strip()
-                    for pattern in header_patterns:
-                        if re.match(pattern, cell_lower):
-                            score += 3
-                            matches += 1
-                            break
-                    if len(cell) < 50 and not cell.isdigit():
-                        score += 1
-                    if 'unnamed' in cell_lower:
-                        score -= 2
-            if matches >= 3:
-                score += matches * 2
-            if non_empty >= 3:
-                score += non_empty
-            if matches >= 4:
-                score += 10
-            return score, non_empty, matches
-
-        # Pre-check: if a row is mostly 'Unnamed' and next has header-like cells, pick next
-        chosen_headers = None
-        chosen_idx = 0
-        for i in range(min(len(data_rows) - 1, 10)):
-            row = data_rows[i]
-            next_row = data_rows[i + 1]
-            total_cells = max(1, len(row))
-            unnamed_count = sum(1 for c in row if isinstance(c, str) and 'unnamed' in c.lower())
-            _, _, next_matches = score_row(next_row)
-            if unnamed_count / total_cells >= 0.5 and next_matches >= 3:
-                chosen_headers = next_row
-                chosen_idx = i + 1
-                break
-
-        if chosen_headers is None:
-            best_score = 0
-            best_idx = 0
-            for idx, row in enumerate(data_rows[:10]):
-                score, non_empty, _ = score_row(row)
-                if score > best_score and non_empty >= 2:
-                    best_score = score
-                    best_idx = idx
-            chosen_headers = data_rows[best_idx] if best_score > 0 else None
-            chosen_idx = best_idx
-
-        if chosen_headers:
-            # Read full CSV without header and apply detected headers
-            df_raw = pd.read_csv(io.BytesIO(content), header=None)
-            # Start data from the row after headers
-            start = chosen_idx + 1
-            if start < len(df_raw):
-                df = df_raw.iloc[start:].reset_index(drop=True)
-            else:
-                df = pd.DataFrame()
-            # Set columns length to match dataframe columns
-            headers = [str(h).strip() for h in chosen_headers]
-            if len(headers) >= len(df.columns):
-                df.columns = headers[:len(df.columns)]
-            else:
-                extended = headers + [f"Column_{i+1}" for i in range(len(headers), len(df.columns))]
-                df.columns = extended[:len(df.columns)]
-        else:
-            # Fallback to pandas' default header row
-            df = pd.read_csv(io.BytesIO(content))
-
+        df = pd.read_csv(io.BytesIO(content))
         if df.empty:
             return df
-
         df.columns = clean_column_names(df.columns)
         df = df.dropna(how='all').reset_index(drop=True)
         return df
@@ -1974,12 +1866,12 @@ def standardize_record_format(record: dict) -> dict:
     
     # Field mapping for common variations
     field_mappings = {
-        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate'],  # All price/rate terms map to rate
+        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate','Unit Price'],  # All price/rate terms map to rate
         'quantity': ['qty','Qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
-        'unit': ['unit', 'uom', 'measurement', 'units'],
+        'unit': ['unit', 'uom', 'measurement', 'units','Unit Price'],
         'floor': ['floor', 'Floor', 'Floor_', 'level', 'Level', 'Level_', 'storey', 'Storey', 'Storey_'],
         'zone': ['zone', 'Zone', 'Zone_', 'area', 'Area', 'Area_', 'section', 'Section', 'Section_'],
         'images': ['image', 'images', 'photo', 'photos', 'picture', 'pictures', 'img', 'imgs']
