@@ -1590,9 +1590,26 @@ class PDFProcessor:
                     def is_empty_row(row):
                         has_data = False
                         for col, val in row.items():
-                            # Check if the cell has any meaningful data
-                            if pd.isna(val):
+                            # Skip images field in empty check
+                            if col == 'images':
                                 continue
+                            
+                            # Check if the cell has any meaningful data
+                            # Handle list values (like images) - check if it's a non-empty list
+                            if isinstance(val, list):
+                                if len(val) > 0:
+                                    has_data = True
+                                    break
+                                continue
+                            
+                            # For scalar values, use pd.isna
+                            try:
+                                if pd.isna(val):
+                                    continue
+                            except (ValueError, TypeError):
+                                # If pd.isna fails, check manually
+                                if val is None or val == '':
+                                    continue
                             
                             if col in ['quantity', 'rate', 'total']:
                                 # For numeric fields, check if non-zero
@@ -1602,7 +1619,7 @@ class PDFProcessor:
                             else:
                                 # For string fields, check if not empty after stripping
                                 val_str = str(val).strip()
-                                if val_str != "" and val_str.lower() not in ['nan', 'none', 'null']:
+                                if val_str != "" and val_str.lower() not in ['nan', 'none', 'null', '[]']:
                                     has_data = True
                                     break
                         
