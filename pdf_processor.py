@@ -15,9 +15,29 @@ import numpy as np
 class PDFProcessor:
     """
     Clean PDF processing class without GUI or database dependencies
+    Requires: pytesseract, opencv-python, and Tesseract-OCR installed on system
     """
     
+    def check_tesseract_installation(self):
+        """Check if Tesseract OCR is installed and accessible"""
+        try:
+            pytesseract.get_tesseract_version()
+            print("✅ Tesseract OCR is installed and accessible")
+            return True
+        except Exception as e:
+            print(f"❌ WARNING: Tesseract OCR is NOT installed or not in PATH!")
+            print(f"   Error: {e}")
+            print(f"   OCR fallback for image-based PDFs will NOT work.")
+            print(f"\n   📥 INSTALL TESSERACT:")
+            print(f"   Windows: Download from https://github.com/UB-Mannheim/tesseract/wiki")
+            print(f"   Then add to PATH: C:\\Program Files\\Tesseract-OCR")
+            print(f"   Linux: sudo apt-get install tesseract-ocr")
+            print(f"   Mac: brew install tesseract\n")
+            return False
+    
     def __init__(self):
+        # Check if Tesseract is installed
+        self.tesseract_available = self.check_tesseract_installation()
         # Enhanced header mapping with civil work support
         self.HEADER_MAP = {
             # Serial number
@@ -25,18 +45,21 @@ class PDFProcessor:
             "sno": "Serial Number", "item number": "Serial Number", "item": "Serial Number", 
             "serial": "Serial Number", "serial no": "Serial Number", "sl no": "Serial Number", 
             "sr no": "Serial Number", "sr.": "Serial Number", "sr.no": "Serial Number",
-            "sr no.": "Serial Number",
+            "sr no.": "Serial Number", "sr. no": "Serial Number",
             
-            # Description
-            "desc": "description", "spec": "description", "particular": "description", 
-            "particulars": "description", "product": "description", "specification": "description",
-            "details": "description", "product description": "description", 
+            # Product Name -> description
+            "product name": "description", "product": "description", "name": "description",
+            
+            # Description  
+            "desc": "description", "particular": "description", 
+            "particulars": "description", "details": "description", "product description": "description", 
             "item description": "description", "description": "description",
             "part": "description", "partic": "description", "particulars": "description",
-            "item name": "description", "item": "description", "itemdesc": "description",
-            "item description": "description", "item details": "description","Particulars": "description",
+            "item name": "description", "itemdesc": "description",
+            "item details": "description","Particulars": "description",
             
-            # Model -> specification
+            # Specification (separate from description)
+            "spec": "specification", "specification": "specification",
             "model": "specification", "code": "specification", "model code": "specification", 
             "product code": "specification", "item code": "specification", "sku": "specification", 
             "model no": "specification", "product id": "specification", "part no": "specification",
@@ -46,12 +69,12 @@ class PDFProcessor:
             "qty": "quantity", "qty.": "quantity", "quantity": "quantity", "units": "quantity",
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
             "total qty": "quantity", "area": "quantity", "Area": "quantity",
-            "qty": "quantity", "qty.": "quantity","QTY": "quantity",
-            "oty": "quantity",
+            "QTY": "quantity", "oty": "quantity",
             
             # Rate
             "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
-            "unit cost": "rate", "selling price": "rate", "price per unit": "rate","Discounted Rate": "rate","MRP(Rs)": "rate","MRP": "rate","mrp": "rate",
+            "unit cost": "rate", "selling price": "rate", "price per unit": "rate",
+            "Discounted Rate": "rate","MRP(Rs)": "rate","MRP": "rate","mrp": "rate",
             
             # Amount -> total
             "amount": "total", "total": "total", "value": "total", "net amount": "total",
@@ -60,7 +83,15 @@ class PDFProcessor:
             
             # Unit
             "unit": "unit", "uom": "unit", "measure": "unit", "unit of measure": "unit",
-            "units": "unit",
+            
+            # Floor
+            "floor": "floor", "level": "floor", "storey": "floor",
+            
+            # Zone
+            "zone": "zone", "area": "zone", "section": "zone", "room": "zone",
+            
+            # Brand
+            "brand": "brand", "make": "brand", "manufacturer": "brand",
         }
         
         self.FIXED_FIELDS = [
@@ -483,9 +514,56 @@ class PDFProcessor:
         
         return False
 
+    def reconstruct_headers_from_text(self, page_text):
+        """Reconstruct table headers from page text (handles multi-line headers)"""
+        # Look for common table header patterns in the text
+        lines = [line.strip() for line in page_text.split('\n') if line.strip()]
+        
+        # Find lines with header keywords
+        header_keywords = ['sr', 'no', 'product', 'name', 'specification', 'unit', 'qty', 'quantity', 'rate', 'price', 'amount', 'total', 'description']
+        
+        potential_header_lines = []
+        for i, line in enumerate(lines[:20]):  # Check first 20 lines
+            line_lower = line.lower()
+            keyword_count = sum(1 for kw in header_keywords if kw in line_lower)
+            if keyword_count >= 2:
+                potential_header_lines.append((i, line, keyword_count))
+        
+        if not potential_header_lines:
+            return None
+        
+        # Get the best header line
+        potential_header_lines.sort(key=lambda x: x[2], reverse=True)
+        
+        # Try to combine consecutive header lines
+        best_idx = potential_header_lines[0][0]
+        combined_header = potential_header_lines[0][1]
+        
+        # Check if next line also contains headers
+        if best_idx + 1 < len(lines):
+            next_line = lines[best_idx + 1]
+            next_line_lower = next_line.lower()
+            next_keyword_count = sum(1 for kw in header_keywords if kw in next_line_lower)
+            if next_keyword_count >= 2:
+                combined_header += " " + next_line
+        
+        # Split combined header into columns
+        headers = re.split(r'\s{2,}', combined_header)
+        headers = [h.strip() for h in headers if h.strip()]
+        
+        if len(headers) >= 3:
+            print(f"DEBUG: Reconstructed headers from text: {headers}")
+            return headers
+        
+        return None
+
     def process_single_page_tables(self, page, page_num):
         """Process tables from a single page with smart header detection"""
         page_tables = []
+        
+        # Try to get expected headers from page text
+        page_text = page.extract_text() or ""
+        expected_headers = self.reconstruct_headers_from_text(page_text)
         
         # Try different table extraction settings for complex layouts
         table_settings = [
@@ -562,17 +640,23 @@ class PDFProcessor:
             header_row_idx, best_score, header_row = header_scores[0]
             
             print(f"DEBUG: Selected header at row {header_row_idx} (score: {best_score})")
-            print(f"DEBUG: Header row content: {header_row[:5]}")  # Show first 5 cells
+            print(f"DEBUG: Header row content: {header_row[:8]}")  # Show first 8 cells
             
-            # If score is too low, use fallback
-            if best_score < 2:
-                header_row_idx = 0
-                print(f"DEBUG: Low header score, using first row as fallback")
+            # If we have expected headers from text and extracted headers don't match well, use expected
+            if expected_headers and best_score < 5:
+                print(f"DEBUG: Using reconstructed headers from page text instead")
+                final_header = self.map_common_headers(expected_headers)
+                # Pad to match actual column count
+                if len(final_header) < max_cols:
+                    final_header.extend([f"col{i+1}" for i in range(len(final_header), max_cols)])
+                final_header = final_header[:max_cols]
+            else:
+                # Extract header and data
+                fallback_header = [f"col{i+1}" for i in range(max_cols)]
+                header_candidate = processed_table[header_row_idx]
+                final_header = self.promote_header_if_possible(header_candidate, fallback_header)
             
-            # Extract header and data
-            fallback_header = [f"col{i+1}" for i in range(max_cols)]
-            header_candidate = processed_table[header_row_idx]
-            final_header = self.promote_header_if_possible(header_candidate, fallback_header)
+            print(f"DEBUG: Final headers: {final_header}")
             
             # Get data rows (skip header and any rows above it)
             data_rows = []
@@ -584,6 +668,10 @@ class PDFProcessor:
                 padded_row = self.pad_row(row, len(final_header))
                 if self.valid_data_row(padded_row):
                     data_rows.append(padded_row)
+            
+            print(f"DEBUG: Extracted {len(data_rows)} data rows from this table")
+            if data_rows:
+                print(f"DEBUG: Sample data row: {data_rows[0][:5]}")  # First 5 cells
             
             if data_rows:  # Only add if we have data rows
                 page_tables.append({
@@ -763,6 +851,11 @@ class PDFProcessor:
         """Extract tables from an image-based PDF page using OCR with multiple strategies"""
         print(f"DEBUG: Attempting OCR-based table extraction for page {page_num}")
         
+        if not self.tesseract_available:
+            print(f"❌ ERROR: Cannot use OCR - Tesseract is not installed!")
+            print(f"   Please install Tesseract OCR to extract data from image-based PDFs")
+            return []
+        
         try:
             page = pdf_doc.load_page(page_num - 1)
             
@@ -877,10 +970,31 @@ class PDFProcessor:
                         
                         if page_tables:
                             print(f"✅ DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
+                            
+                            # Validate extracted tables - check if headers make sense
+                            valid_tables = []
                             for i, tbl in enumerate(page_tables):
                                 print(f"   Table {i}: {len(tbl['data_rows'])} rows × {tbl['col_count']} columns")
-                                print(f"   Headers: {tbl['header']}")
-                            tables_raw.extend(page_tables)
+                                print(f"   Headers: {tbl['header'][:8]}")  # Show first 8
+                                
+                                # Check if headers are mostly generic (col1, col2, etc.)
+                                generic_count = sum(1 for h in tbl['header'] if re.match(r'^col\d+$', str(h)))
+                                generic_ratio = generic_count / len(tbl['header']) if tbl['header'] else 0
+                                
+                                # If more than 50% headers are generic, table quality is poor
+                                if generic_ratio > 0.5:
+                                    print(f"   ⚠️  WARNING: Table {i} has {generic_ratio*100:.0f}% generic headers - quality is poor")
+                                else:
+                                    valid_tables.append(tbl)
+                            
+                            if valid_tables:
+                                tables_raw.extend(valid_tables)
+                            else:
+                                print(f"⚠️  DEBUG: pdfplumber tables have poor quality, trying OCR fallback...")
+                                ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
+                                if ocr_tables:
+                                    print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                                    tables_raw.extend(ocr_tables)
                         else:
                             print(f"⚠️  DEBUG: pdfplumber found NO tables, trying OCR fallback...")
                             # Fallback to OCR even if there's text but no tables found
@@ -1349,18 +1463,46 @@ class PDFProcessor:
                     
                     print(f"DEBUG: DataFrame has data, proceeding with processing")
                     
-                    # Apply header mapping
+                    # Apply header mapping with duplicate handling
                     mapped_columns = {}
+                    used_standard_names = {}
+                    
                     for col in df.columns:
                         clean_col = self.clean_header_cell(col)
                         if clean_col in self.HEADER_MAP:
-                            mapped_columns[col] = self.HEADER_MAP[clean_col]
+                            standard_name = self.HEADER_MAP[clean_col]
+                            
+                            # Handle duplicates by adding suffix
+                            if standard_name in used_standard_names:
+                                used_standard_names[standard_name] += 1
+                                unique_name = f"{standard_name}_{used_standard_names[standard_name]}"
+                                mapped_columns[col] = unique_name
+                            else:
+                                used_standard_names[standard_name] = 0
+                                mapped_columns[col] = standard_name
                     
                     if mapped_columns:
                         df = df.rename(columns=mapped_columns)
                         print(f"DEBUG: Mapped columns: {mapped_columns}")
                     
                     print(f"DEBUG: Columns after mapping: {list(df.columns)}")
+                    
+                    # Check for and log any duplicate columns
+                    if len(df.columns) != len(set(df.columns)):
+                        duplicates = [col for col in df.columns if list(df.columns).count(col) > 1]
+                        print(f"WARNING: Duplicate columns detected: {set(duplicates)}")
+                        # Make columns unique
+                        new_cols = []
+                        seen = {}
+                        for col in df.columns:
+                            if col in seen:
+                                seen[col] += 1
+                                new_cols.append(f"{col}_{seen[col]}")
+                            else:
+                                seen[col] = 0
+                                new_cols.append(col)
+                        df.columns = new_cols
+                        print(f"DEBUG: Fixed duplicate columns: {list(df.columns)}")
                     
                     # Determine which fields to use
                     if columns_to_include:
@@ -1372,25 +1514,76 @@ class PDFProcessor:
                         fields_to_use = self.FIXED_FIELDS
                         print(f"DEBUG: Using FIXED_FIELDS: {fields_to_use}")
                     
+                    # Smart column inference - try to map unmapped numeric columns to quantity/rate/total
+                    print(f"DEBUG: Attempting smart column inference...")
+                    for col in df.columns:
+                        if col not in fields_to_use and col not in ['Serial Number', 'description', 'specification', 'unit', 'brand', 'floor', 'zone']:
+                            # Check if this is a numeric column
+                            try:
+                                # Sample first few non-null values
+                                sample_values = df[col].dropna().head(5)
+                                if len(sample_values) > 0:
+                                    # Try to convert to numeric
+                                    numeric_test = pd.to_numeric(sample_values.astype(str).str.replace(',', ''), errors='coerce')
+                                    numeric_ratio = numeric_test.notna().sum() / len(sample_values)
+                                    
+                                    if numeric_ratio > 0.5:  # More than 50% are numeric
+                                        avg_value = numeric_test.mean()
+                                        print(f"DEBUG: Column '{col}' is numeric (avg: {avg_value})")
+                                        
+                                        # Infer type based on value range
+                                        if 'quantity' not in df.columns and avg_value < 100:
+                                            print(f"DEBUG: Mapping '{col}' to 'quantity' (small numbers)")
+                                            df['quantity'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                                        elif 'rate' not in df.columns and 100 <= avg_value < 50000:
+                                            print(f"DEBUG: Mapping '{col}' to 'rate' (medium numbers)")
+                                            df['rate'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                                        elif 'total' not in df.columns and avg_value >= 1000:
+                                            print(f"DEBUG: Mapping '{col}' to 'total' (large numbers)")
+                                            df['total'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                            except Exception as e:
+                                print(f"DEBUG: Could not infer column '{col}': {e}")
+                    
                     # Ensure all required fields are present
                     for field in fields_to_use:
                         if field not in df.columns:
                             if field in ['quantity', 'rate', 'total']:
                                 df[field] = 0
+                            elif field == 'images':
+                                # For images, we need to assign empty list to each row individually
+                                df[field] = [[] for _ in range(len(df))]
+                                print(f"DEBUG: Added 'images' field as empty list for each row (PDFs don't have embedded images)")
                             else:
                                 df[field] = ""
                     
                     # Select only required fields
-                    df = df[fields_to_use]
+                    print(f"DEBUG: Selecting fields: {fields_to_use}")
+                    print(f"DEBUG: Available columns before selection: {list(df.columns)}")
+                    
+                    # Only select fields that exist
+                    existing_fields = [f for f in fields_to_use if f in df.columns]
+                    if not existing_fields:
+                        print(f"ERROR: None of the required fields exist in DataFrame")
+                        print(f"Required: {fields_to_use}")
+                        print(f"Available: {list(df.columns)}")
+                        continue
+                    
+                    df = df[existing_fields]
+                    print(f"DEBUG: Selected fields: {list(df.columns)}")
                     
                     # Clean numeric columns - handle commas and large numbers
                     for col in ['quantity', 'rate', 'total']:
                         if col in df.columns:
-                            # Remove commas and convert to numeric
-                            df[col] = df[col].apply(
-                                lambda x: re.sub(r'[^\d.]', '', str(x)) if isinstance(x, str) else x
-                            )
-                            df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                            try:
+                                # Remove commas and convert to numeric
+                                df[col] = df[col].apply(
+                                    lambda x: re.sub(r'[^\d.]', '', str(x)) if isinstance(x, str) else x
+                                )
+                                df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
+                                print(f"DEBUG: Cleaned numeric column '{col}'")
+                            except Exception as e:
+                                print(f"WARNING: Failed to clean column '{col}': {e}")
+                                df[col] = 0
                     
                     # FILTER OUT EMPTY ROWS
                     # A row is considered empty if all string fields are empty and all numeric fields are 0
@@ -1425,10 +1618,20 @@ class PDFProcessor:
                     print(f"DEBUG: First 2 rows after filtering:\n{df.head(2)}")
                     
                     if len(df) > 0:  # Only add if there are non-empty rows
+                        # Convert to records and handle images field
+                        records = df.to_dict('records')
+                        
+                        # Ensure images field is a list in each record (not scalar)
+                        for record in records:
+                            if 'images' in record:
+                                # If images is not already a list, make it one
+                                if not isinstance(record['images'], list):
+                                    record['images'] = []
+                        
                         table_data = {
                             "page": page_num,
                             "table_index": table_info["table_index"],
-                            "data": df.to_dict('records')
+                            "data": records
                         }
                         
                         # Add to page-wise organization
