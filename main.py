@@ -2125,22 +2125,47 @@ async def upload_all_sheets_from_url(
         elif file_type == 'pdf':
             # Use PDFProcessor for PDF files
             try:
-                result = pdf_processor.process_pdf(content, vendor_name)
+                print(f"DEBUG: Processing PDF with columns: {columns_to_include}")
+                result = pdf_processor.process_pdf(content, vendor_name, columns_to_include)
                 # Flatten table rows into top-level data and omit nested tables
                 top_level_data = []
                 tables_list = result.get("tables", [])
+                print(f"DEBUG: Got {len(tables_list)} tables from PDF processor")
                 if isinstance(tables_list, list):
                     for tbl in tables_list:
                         rows = tbl.get("data") if isinstance(tbl, dict) else None
                         if isinstance(rows, list):
+                            print(f"DEBUG: Adding {len(rows)} rows from table")
                             top_level_data.extend(rows)
+                
+                print(f"DEBUG: Total data rows: {len(top_level_data)}")
+                
+                # If no data was extracted, return a warning
+                if len(top_level_data) == 0:
+                    print("WARNING: No data extracted from PDF - returning empty result with message")
+                    return {
+                        "file_type": "pdf",
+                        "filename": filename,
+                        "status": "warning",
+                        "message": "No table data could be extracted from the PDF. The PDF might be image-based, have complex structures, or use non-standard formatting. Check server logs for details.",
+                        "vendor_name": vendor_name,
+                        "vendor_details": result["vendor_details"],
+                        "data": [],
+                        "total_rows": 0,
+                        "total_tables": result.get("total_tables", 0),
+                        "pages_with_tables": result.get("pages_with_tables", [])
+                    }
+                
                 return {
                     "file_type": "pdf",
                     "filename": filename,
                     "status": "success",
                     "vendor_name": vendor_name,
                     "vendor_details": result["vendor_details"],
-                    "data": top_level_data
+                    "data": top_level_data,
+                    "total_rows": len(top_level_data),
+                    "total_tables": result.get("total_tables", 0),
+                    "pages_with_tables": result.get("pages_with_tables", [])
                 }
             except Exception as e:
                 print(f"Error processing PDF file: {traceback.format_exc()}")

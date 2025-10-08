@@ -6,9 +6,11 @@ from datetime import datetime
 import os
 from io import BytesIO
 from collections import defaultdict
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter
 import pytesseract
 import io
+import cv2
+import numpy as np
 
 class PDFProcessor:
     """
@@ -454,8 +456,35 @@ class PDFProcessor:
             
         return new_header, new_data_rows
 
+    def is_page_title_row(self, row):
+        """Check if row is a page title/header (not table header)"""
+        row_text = ' '.join(str(cell) for cell in row).strip().lower()
+        
+        # Common page title patterns
+        page_title_patterns = [
+            r'arana\s+designs',
+            r'showroom.*office',
+            r'date.*\d{4}',
+            r'to\s*,?\s*kkd',
+            r'estimate\s+of',
+            r'summary',
+            r'fixed\s+furniture',
+            r'^\s*[a-z]\s*$',  # Single letter (like "A", "B", "C" section markers)
+        ]
+        
+        for pattern in page_title_patterns:
+            if re.search(pattern, row_text, re.IGNORECASE):
+                return True
+        
+        # Check if row has very few cells with content
+        non_empty = sum(1 for cell in row if str(cell).strip())
+        if non_empty <= 1:
+            return True
+        
+        return False
+
     def process_single_page_tables(self, page, page_num):
-        """Process tables from a single page - NEW METHOD"""
+        """Process tables from a single page with smart header detection"""
         page_tables = []
         
         # Try different table extraction settings for complex layouts
@@ -503,15 +532,42 @@ class PDFProcessor:
             if len(processed_table) < 2:
                 continue
             
-            # Find header row - look for row with most likely headers
+            # Find header row - skip page titles and look for real table headers
             header_scores = []
-            for idx, row in enumerate(processed_table[:5]):  # Check first 5 rows
+            for idx, row in enumerate(processed_table[:10]):  # Check first 10 rows
+                # Skip page title rows
+                if self.is_page_title_row(row):
+                    continue
+                
+                # Score based on header likelihood
                 score = sum(1 for cell in row if self.is_likely_header(cell))
-                header_scores.append((idx, score))
+                
+                # Boost score if row contains specific table header keywords
+                row_text = ' '.join(str(cell) for cell in row).lower()
+                if any(keyword in row_text for keyword in ['sr', 'no', 'product', 'specification', 'qty', 'rate', 'amount', 'unit']):
+                    score += 5
+                
+                # Check if this row has mostly data (numbers) - probably not header
+                numeric_count = sum(1 for cell in row if re.search(r'\d{2,}', str(cell)))
+                if numeric_count > len(row) / 2:
+                    score -= 3  # Penalize rows with lots of numbers
+                
+                header_scores.append((idx, score, row))
             
-            # Select row with highest header score, or use first row as fallback
+            if not header_scores:
+                continue
+            
+            # Select row with highest header score
             header_scores.sort(key=lambda x: x[1], reverse=True)
-            header_row_idx = header_scores[0][0] if header_scores[0][1] > 0 else 0
+            header_row_idx, best_score, header_row = header_scores[0]
+            
+            print(f"DEBUG: Selected header at row {header_row_idx} (score: {best_score})")
+            print(f"DEBUG: Header row content: {header_row[:5]}")  # Show first 5 cells
+            
+            # If score is too low, use fallback
+            if best_score < 2:
+                header_row_idx = 0
+                print(f"DEBUG: Low header score, using first row as fallback")
             
             # Extract header and data
             fallback_header = [f"col{i+1}" for i in range(max_cols)]
@@ -521,6 +577,10 @@ class PDFProcessor:
             # Get data rows (skip header and any rows above it)
             data_rows = []
             for row in processed_table[header_row_idx + 1:]:
+                # Skip page title rows in data
+                if self.is_page_title_row(row):
+                    continue
+                
                 padded_row = self.pad_row(row, len(final_header))
                 if self.valid_data_row(padded_row):
                     data_rows.append(padded_row)
@@ -536,8 +596,244 @@ class PDFProcessor:
         
         return page_tables
 
+    def extract_table_with_tesseract_data(self, processed_img, page_num):
+        """Extract table using Tesseract's detailed data output"""
+        try:
+            # Get detailed OCR data with bounding boxes
+            import pytesseract
+            
+            # Get data as dictionary with position info
+            ocr_data = pytesseract.image_to_data(processed_img, output_type=pytesseract.Output.DICT)
+            
+            # Group text by lines (similar y-coordinates)
+            lines = {}
+            for i in range(len(ocr_data['text'])):
+                if int(ocr_data['conf'][i]) > 30:  # Confidence threshold
+                    text = ocr_data['text'][i].strip()
+                    if text:
+                        y = ocr_data['top'][i]
+                        x = ocr_data['left'][i]
+                        
+                        # Group by y-coordinate (allow 10px tolerance)
+                        line_key = None
+                        for existing_y in lines.keys():
+                            if abs(existing_y - y) <= 10:
+                                line_key = existing_y
+                                break
+                        
+                        if line_key is None:
+                            line_key = y
+                            lines[line_key] = []
+                        
+                        lines[line_key].append({
+                            'text': text,
+                            'x': x,
+                            'y': y,
+                            'width': ocr_data['width'][i],
+                            'height': ocr_data['height'][i]
+                        })
+            
+            # Sort lines by y-coordinate
+            sorted_lines = sorted(lines.items(), key=lambda x: x[0])
+            
+            if len(sorted_lines) < 2:
+                return None
+            
+            # Find header row
+            header_idx = -1
+            header_cells = []
+            for i, (y, words) in enumerate(sorted_lines[:10]):  # Check first 10 lines
+                # Sort words by x-coordinate
+                words.sort(key=lambda w: w['x'])
+                texts = [w['text'] for w in words]
+                
+                # Check if this looks like a header
+                score = sum(1 for t in texts if self.is_likely_header(t))
+                if score >= 2:  # At least 2 header-like words
+                    header_idx = i
+                    header_cells = texts
+                    break
+            
+            if header_idx == -1:
+                # No clear header found, use first line
+                header_idx = 0
+                words = sorted(sorted_lines[0][1], key=lambda w: w['x'])
+                header_cells = [w['text'] for w in words]
+            
+            # Map headers
+            mapped_header = self.map_common_headers(header_cells)
+            
+            # Extract data rows
+            data_rows = []
+            for i in range(header_idx + 1, len(sorted_lines)):
+                y, words = sorted_lines[i]
+                words.sort(key=lambda w: w['x'])
+                cells = [w['text'] for w in words]
+                
+                if len(cells) >= 1:
+                    # Pad to match header length
+                    padded_cells = self.pad_row(cells, len(mapped_header))
+                    if self.valid_data_row(padded_cells):
+                        data_rows.append(padded_cells)
+            
+            if data_rows:
+                print(f"DEBUG: Tesseract data method found {len(data_rows)} rows with {len(mapped_header)} columns")
+                print(f"DEBUG: Headers: {mapped_header}")
+                print(f"DEBUG: First row: {data_rows[0]}")
+                
+                return {
+                    "page": page_num,
+                    "table_index": 0,
+                    "header": mapped_header,
+                    "data_rows": data_rows,
+                    "col_count": len(mapped_header)
+                }
+            
+        except Exception as e:
+            print(f"DEBUG: Tesseract data method failed: {e}")
+        
+        return None
+
+    def extract_table_from_ocr_text(self, ocr_text, page_num):
+        """Extract table structure from OCR text using multiple strategies"""
+        if not ocr_text or not ocr_text.strip():
+            return None
+            
+        lines = [line.strip() for line in ocr_text.split('\n') if line.strip()]
+        
+        if len(lines) < 2:
+            return None
+        
+        print(f"DEBUG: Parsing {len(lines)} lines of OCR text")
+        
+        # Strategy 1: Split by multiple spaces (3 or more)
+        potential_tables = []
+        
+        # Look for header lines
+        for split_pattern in [r'\s{3,}', r'\s{2,}', r'\t+']:
+            potential_headers = []
+            for i, line in enumerate(lines[:10]):  # Check first 10 lines
+                cells = [cell.strip() for cell in re.split(split_pattern, line) if cell.strip()]
+                if len(cells) >= 2:
+                    score = sum(1 for cell in cells if self.is_likely_header(cell))
+                    if score >= 1:  # At least 1 header-like cell
+                        potential_headers.append((i, cells, score, split_pattern))
+            
+            if potential_headers:
+                # Get the row with highest header score
+                potential_headers.sort(key=lambda x: x[2], reverse=True)
+                header_idx, header_cells, score, pattern = potential_headers[0]
+                
+                print(f"DEBUG: Found potential header at line {header_idx} with score {score}")
+                print(f"DEBUG: Header cells: {header_cells}")
+                
+                # Map headers
+                mapped_header = self.map_common_headers(header_cells)
+                
+                # Extract data rows after header
+                data_rows = []
+                for line in lines[header_idx + 1:]:
+                    cells = [cell.strip() for cell in re.split(pattern, line) if cell.strip()]
+                    
+                    if len(cells) >= 1:
+                        # Pad to match header length
+                        padded_cells = self.pad_row(cells, len(mapped_header))
+                        if self.valid_data_row(padded_cells):
+                            data_rows.append(padded_cells)
+                
+                if data_rows:
+                    potential_tables.append({
+                        "page": page_num,
+                        "table_index": 0,
+                        "header": mapped_header,
+                        "data_rows": data_rows,
+                        "col_count": len(mapped_header),
+                        "score": len(data_rows) * len(mapped_header)
+                    })
+        
+        # Return the table with highest score (most cells)
+        if potential_tables:
+            best_table = max(potential_tables, key=lambda t: t['score'])
+            print(f"DEBUG: Best table has {len(best_table['data_rows'])} rows and {best_table['col_count']} columns")
+            return best_table
+        
+        return None
+
+    def extract_tables_from_image_page(self, pdf_doc, page_num):
+        """Extract tables from an image-based PDF page using OCR with multiple strategies"""
+        print(f"DEBUG: Attempting OCR-based table extraction for page {page_num}")
+        
+        try:
+            page = pdf_doc.load_page(page_num - 1)
+            
+            # Render page to image at high resolution
+            mat = fitz.Matrix(2.0, 2.0)  # 2x zoom for better OCR
+            pix = page.get_pixmap(matrix=mat)
+            
+            # Convert to PIL Image
+            img_data = pix.tobytes("ppm")
+            img_pil = Image.open(BytesIO(img_data))
+            
+            # Preprocess image for better OCR
+            processed_img = self.preprocess_image_for_ocr(img_pil)
+            
+            print(f"DEBUG: Running OCR on page {page_num} image...")
+            
+            tables = []
+            
+            # Strategy 1: Try Tesseract data method (with position info)
+            print(f"DEBUG: Trying Tesseract data method (with bounding boxes)...")
+            table = self.extract_table_with_tesseract_data(processed_img, page_num)
+            if table:
+                tables.append(table)
+                print(f"DEBUG: Tesseract data method successful")
+                return tables  # Return immediately if successful
+            
+            # Strategy 2: Try text-based parsing with different OCR modes
+            print(f"DEBUG: Trying text-based OCR parsing...")
+            ocr_results = []
+            ocr_configs = [
+                '--psm 6',  # Uniform block of text
+                '--psm 4',  # Single column of text  
+                '--psm 3',  # Fully automatic page segmentation
+                '--psm 1',  # Automatic page segmentation with OSD
+            ]
+            
+            for config in ocr_configs:
+                try:
+                    text = pytesseract.image_to_string(processed_img, config=config)
+                    if text and len(text.strip()) > 50:
+                        ocr_results.append((config, text))
+                        print(f"DEBUG: OCR with {config} extracted {len(text)} chars")
+                except Exception as e:
+                    print(f"DEBUG: OCR config {config} failed: {e}")
+                    continue
+            
+            if not ocr_results:
+                print(f"DEBUG: No text extracted from OCR on page {page_num}")
+                return []
+            
+            # Try to extract table from each OCR result
+            for config, ocr_text in ocr_results:
+                print(f"DEBUG: Parsing OCR text from {config}")
+                print(f"DEBUG: OCR text preview (first 500 chars):\n{ocr_text[:500]}")
+                
+                table = self.extract_table_from_ocr_text(ocr_text, page_num)
+                if table and len(table['data_rows']) > 0:
+                    tables.append(table)
+                    print(f"DEBUG: Extracted table with {len(table['data_rows'])} rows from {config}")
+                    break  # Use first successful extraction
+            
+            return tables
+            
+        except Exception as e:
+            print(f"ERROR: OCR extraction failed for page {page_num}: {e}")
+            import traceback
+            print(traceback.format_exc())
+            return []
+
     def extract_tables_with_pdfplumber_enhanced(self, file_path_or_content):
-        """Enhanced table extraction with page-wise processing"""
+        """Enhanced table extraction with page-wise processing and OCR fallback"""
         tables_raw = []
         
         if isinstance(file_path_or_content, (str, os.PathLike)):
@@ -548,16 +844,180 @@ class PDFProcessor:
             # Byte content
             pdf_bytes = file_path_or_content
             
+        print(f"\n{'='*80}")
+        print(f"DEBUG: Starting table extraction from PDF (size: {len(pdf_bytes)} bytes)")
+        print(f"{'='*80}\n")
+        
+        # Open with PyMuPDF for OCR fallback
+        pdf_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        
         with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
+            print(f"DEBUG: PDF has {len(pdf.pages)} pages")
+            
             for page_num, page in enumerate(pdf.pages, start=1):
-                # Process each page separately
-                page_tables = self.process_single_page_tables(page, page_num)
-                tables_raw.extend(page_tables)
+                print(f"\n{'─'*80}")
+                print(f"DEBUG: Processing page {page_num}/{len(pdf.pages)}")
+                print(f"{'─'*80}")
                 
+                # Try to find tables on this page
+                try:
+                    # First, check if there's any text on the page
+                    page_text = page.extract_text()
+                    has_text = bool(page_text and len(page_text.strip()) > 50)
+                    
+                    print(f"DEBUG: Page {page_num} text extraction: {'SUCCESS' if has_text else 'NO TEXT'}")
+                    
+                    if has_text:
+                        print(f"DEBUG: Extracted {len(page_text)} characters")
+                        print(f"DEBUG: First 300 chars:\n{'-'*40}\n{page_text[:300]}\n{'-'*40}")
+                        
+                        # Try standard pdfplumber extraction
+                        print(f"DEBUG: Attempting pdfplumber table extraction...")
+                        page_tables = self.process_single_page_tables(page, page_num)
+                        
+                        if page_tables:
+                            print(f"✅ DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
+                            for i, tbl in enumerate(page_tables):
+                                print(f"   Table {i}: {len(tbl['data_rows'])} rows × {tbl['col_count']} columns")
+                                print(f"   Headers: {tbl['header']}")
+                            tables_raw.extend(page_tables)
+                        else:
+                            print(f"⚠️  DEBUG: pdfplumber found NO tables, trying OCR fallback...")
+                            # Fallback to OCR even if there's text but no tables found
+                            ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
+                            if ocr_tables:
+                                print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                                tables_raw.extend(ocr_tables)
+                            else:
+                                print(f"❌ DEBUG: OCR also found no tables on page {page_num}")
+                    else:
+                        print(f"📷 DEBUG: Image-based page detected - using OCR")
+                        # Image-based PDF - use OCR
+                        ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
+                        if ocr_tables:
+                            print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                            tables_raw.extend(ocr_tables)
+                        else:
+                            print(f"❌ DEBUG: OCR found no tables on page {page_num}")
+                    
+                except Exception as e:
+                    print(f"❌ ERROR: Failed to process page {page_num}")
+                    print(f"Error details: {str(e)}")
+                    import traceback
+                    print(f"Full traceback:\n{traceback.format_exc()}")
+        
+        pdf_doc.close()
+        
+        print(f"\n{'='*80}")
+        print(f"DEBUG: EXTRACTION COMPLETE")
+        print(f"Total tables extracted: {len(tables_raw)}")
+        if tables_raw:
+            for i, tbl in enumerate(tables_raw):
+                print(f"  Table {i+1}: Page {tbl['page']}, {len(tbl['data_rows'])} rows, {tbl['col_count']} cols")
+        else:
+            print(f"⚠️  WARNING: NO TABLES WERE EXTRACTED FROM ANY PAGE!")
+        print(f"{'='*80}\n")
+        
         return tables_raw
 
+    def preprocess_image_for_ocr(self, image):
+        """Enhanced image preprocessing for better OCR results using OpenCV"""
+        try:
+            # Convert PIL image to OpenCV format
+            opencv_image = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
+            
+            # Convert to grayscale
+            gray = cv2.cvtColor(opencv_image, cv2.COLOR_BGR2GRAY)
+            
+            # Apply Gaussian blur to reduce noise
+            blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+            
+            # Apply adaptive thresholding
+            thresh = cv2.adaptiveThreshold(blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, 
+                                         cv2.THRESH_BINARY, 11, 2)
+            
+            # Morphological operations to clean up the image
+            kernel = np.ones((2, 2), np.uint8)
+            cleaned = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+            
+            # Convert back to PIL format
+            processed_image = Image.fromarray(cleaned)
+            
+            # Enhance contrast
+            enhancer = ImageEnhance.Contrast(processed_image)
+            enhanced = enhancer.enhance(2.0)
+            
+            return enhanced
+        except Exception as e:
+            print(f"Error in image preprocessing: {e}")
+            return image
+
+    def extract_text_from_images(self, file_path_or_content):
+        """Extract text from images in PDF using OCR - simple version (returns list of texts)"""
+        image_texts = []
+        
+        try:
+            if isinstance(file_path_or_content, str):
+                doc = fitz.open(file_path_or_content)
+            else:
+                doc = fitz.open(stream=file_path_or_content, filetype="pdf")
+            
+            for page_num in range(len(doc)):
+                page = doc.load_page(page_num)
+                
+                # Get images from the page
+                image_list = page.get_images()
+                
+                for img_index, img in enumerate(image_list):
+                    try:
+                        # Get the image
+                        xref = img[0]
+                        pix = fitz.Pixmap(doc, xref)
+                        
+                        # Convert to PIL Image
+                        if pix.n - pix.alpha < 4:  # GRAY or RGB
+                            img_data = pix.tobytes("ppm")
+                            img_pil = Image.open(BytesIO(img_data))
+                        else:  # CMYK: convert to RGB first
+                            pix = fitz.Pixmap(fitz.csRGB, pix)
+                            img_data = pix.tobytes("ppm")
+                            img_pil = Image.open(BytesIO(img_data))
+                        
+                        # Preprocess image for better OCR
+                        processed_img = self.preprocess_image_for_ocr(img_pil)
+                        
+                        # Perform OCR with different configurations
+                        ocr_configs = [
+                            '--psm 6',  # Uniform block of text
+                            '--psm 8',  # Single word
+                            '--psm 7',  # Single text line
+                            '--psm 13'  # Raw line
+                        ]
+                        
+                        for config in ocr_configs:
+                            try:
+                                text = pytesseract.image_to_string(processed_img, config=config)
+                                if text.strip():
+                                    image_texts.append(text.strip())
+                                    break  # Use first successful extraction
+                            except:
+                                continue
+                        
+                        pix = None  # Clean up
+                        
+                    except Exception as e:
+                        print(f"Error processing image {img_index} on page {page_num}: {e}")
+                        continue
+            
+            doc.close()
+            
+        except Exception as e:
+            print(f"Error extracting text from images: {e}")
+        
+        return image_texts
+
     def extract_images_with_ocr(self, file_path_or_content):
-        """Extract images and perform OCR"""
+        """Extract images and perform OCR with enhanced preprocessing - structured version (returns detailed data)"""
         images_ocr_results = []
         
         if isinstance(file_path_or_content, str):
@@ -566,17 +1026,60 @@ class PDFProcessor:
             pdf = fitz.open(stream=file_path_or_content, filetype="pdf")
         
         for page_index in range(len(pdf)):
-            for img_index, img in enumerate(pdf[page_index].get_images(full=True)):
-                xref = img[0]
-                base_image = pdf.extract_image(xref)
-                image_bytes = base_image["image"]
-                image = Image.open(io.BytesIO(image_bytes))
-                text = pytesseract.image_to_string(image, config='--psm 6')
-                images_ocr_results.append({
-                    "page": page_index + 1,
-                    "image_index": img_index,
-                    "text": text
-                })
+            page = pdf.load_page(page_index)
+            
+            # Get images from the page
+            image_list = page.get_images(full=True)
+            
+            for img_index, img in enumerate(image_list):
+                try:
+                    # Get the image
+                    xref = img[0]
+                    pix = fitz.Pixmap(pdf, xref)
+                    
+                    # Convert to PIL Image
+                    if pix.n - pix.alpha < 4:  # GRAY or RGB
+                        img_data = pix.tobytes("ppm")
+                        img_pil = Image.open(io.BytesIO(img_data))
+                    else:  # CMYK: convert to RGB first
+                        pix = fitz.Pixmap(fitz.csRGB, pix)
+                        img_data = pix.tobytes("ppm")
+                        img_pil = Image.open(io.BytesIO(img_data))
+                    
+                    # Preprocess image for better OCR
+                    processed_img = self.preprocess_image_for_ocr(img_pil)
+                    
+                    # Perform OCR with different configurations
+                    ocr_configs = [
+                        '--psm 6',  # Uniform block of text
+                        '--psm 4',  # Single column of text
+                        '--psm 3',  # Fully automatic page segmentation
+                        '--psm 11', # Sparse text
+                    ]
+                    
+                    extracted_text = ""
+                    for config in ocr_configs:
+                        try:
+                            text = pytesseract.image_to_string(processed_img, config=config)
+                            if text.strip():
+                                extracted_text = text.strip()
+                                break  # Use first successful extraction
+                        except Exception as ocr_error:
+                            print(f"OCR config {config} failed: {ocr_error}")
+                            continue
+                    
+                    if extracted_text:
+                        images_ocr_results.append({
+                            "page": page_index + 1,
+                            "image_index": img_index,
+                            "text": extracted_text
+                        })
+                    
+                    pix = None  # Clean up
+                    
+                except Exception as e:
+                    print(f"Error processing image {img_index} on page {page_index + 1}: {e}")
+                    continue
         
         pdf.close()
         return images_ocr_results
@@ -796,8 +1299,8 @@ class PDFProcessor:
         except Exception as e:
             raise Exception(f"Error processing PDF page-wise: {str(e)}")
 
-    def process_pdf(self, file_content, vendor_name=""):
-        """Process PDF and extract both vendor details and table data - ENHANCED"""
+    def process_pdf(self, file_content, vendor_name="", columns_to_include=None):
+        """Process PDF and extract both vendor details and table data - ENHANCED with column filtering"""
         try:
             # Extract text for vendor details
             full_text = self.extract_text_with_pymupdf(file_content)
@@ -810,6 +1313,8 @@ class PDFProcessor:
             # Extract tables with page-wise processing
             tables_raw = self.extract_tables_with_pdfplumber_enhanced(file_content)
             
+            print(f"DEBUG: Extracted {len(tables_raw)} raw tables from PDF")
+            
             # Process tables into DataFrame format - organize by page
             page_wise_tables = {}
             all_processed_tables = []
@@ -817,9 +1322,32 @@ class PDFProcessor:
             for table_info in tables_raw:
                 page_num = table_info["page"]
                 
+                print(f"DEBUG: Processing table on page {page_num} with {len(table_info['data_rows'])} rows")
+                
                 if table_info["data_rows"]:
                     df = pd.DataFrame(table_info["data_rows"], columns=table_info["header"])
+                    
+                    print(f"DEBUG: Original columns: {list(df.columns)}")
+                    print(f"DEBUG: DataFrame shape: {df.shape}")
+                    print(f"DEBUG: First 2 rows before processing:\n{df.head(2)}")
+                    
+                    # Drop rows that are completely empty
                     df = df.dropna(how='all').reset_index(drop=True)
+                    
+                    # Check if there's ANY data at all in the dataframe
+                    has_any_data = False
+                    for col in df.columns:
+                        non_empty = df[col].astype(str).str.strip().replace('', pd.NA).notna().sum()
+                        if non_empty > 0:
+                            has_any_data = True
+                            print(f"DEBUG: Column '{col}' has {non_empty} non-empty values")
+                            break
+                    
+                    if not has_any_data:
+                        print(f"DEBUG: Table on page {page_num} has NO data - skipping")
+                        continue
+                    
+                    print(f"DEBUG: DataFrame has data, proceeding with processing")
                     
                     # Apply header mapping
                     mapped_columns = {}
@@ -830,17 +1358,30 @@ class PDFProcessor:
                     
                     if mapped_columns:
                         df = df.rename(columns=mapped_columns)
+                        print(f"DEBUG: Mapped columns: {mapped_columns}")
                     
-                    # Ensure all fixed fields are present
-                    for field in self.FIXED_FIELDS:
+                    print(f"DEBUG: Columns after mapping: {list(df.columns)}")
+                    
+                    # Determine which fields to use
+                    if columns_to_include:
+                        # Use provided columns
+                        fields_to_use = columns_to_include
+                        print(f"DEBUG: Using provided columns: {fields_to_use}")
+                    else:
+                        # Use fixed fields
+                        fields_to_use = self.FIXED_FIELDS
+                        print(f"DEBUG: Using FIXED_FIELDS: {fields_to_use}")
+                    
+                    # Ensure all required fields are present
+                    for field in fields_to_use:
                         if field not in df.columns:
                             if field in ['quantity', 'rate', 'total']:
                                 df[field] = 0
                             else:
                                 df[field] = ""
                     
-                    # Select only fixed fields
-                    df = df[self.FIXED_FIELDS]
+                    # Select only required fields
+                    df = df[fields_to_use]
                     
                     # Clean numeric columns - handle commas and large numbers
                     for col in ['quantity', 'rate', 'total']:
@@ -851,19 +1392,64 @@ class PDFProcessor:
                             )
                             df[col] = pd.to_numeric(df[col], errors='coerce').fillna(0)
                     
-                    table_data = {
-                        "page": page_num,
-                        "table_index": table_info["table_index"],
-                        "data": df.to_dict('records')
-                    }
+                    # FILTER OUT EMPTY ROWS
+                    # A row is considered empty if all string fields are empty and all numeric fields are 0
+                    def is_empty_row(row):
+                        has_data = False
+                        for col, val in row.items():
+                            # Check if the cell has any meaningful data
+                            if pd.isna(val):
+                                continue
+                            
+                            if col in ['quantity', 'rate', 'total']:
+                                # For numeric fields, check if non-zero
+                                if val != 0 and val != "0":
+                                    has_data = True
+                                    break
+                            else:
+                                # For string fields, check if not empty after stripping
+                                val_str = str(val).strip()
+                                if val_str != "" and val_str.lower() not in ['nan', 'none', 'null']:
+                                    has_data = True
+                                    break
+                        
+                        return not has_data  # Return True if row is empty (no data found)
                     
-                    # Add to page-wise organization
-                    if page_num not in page_wise_tables:
-                        page_wise_tables[page_num] = []
-                    page_wise_tables[page_num].append(table_data)
+                    # Filter out empty rows
+                    before_filter = len(df)
+                    df = df[~df.apply(is_empty_row, axis=1)].reset_index(drop=True)
+                    after_filter = len(df)
+                    print(f"DEBUG: Filtered {before_filter - after_filter} empty rows (kept {after_filter})")
                     
-                    # Add to overall list (for backward compatibility)
-                    all_processed_tables.append(table_data)
+                    print(f"DEBUG: Rows after filtering empty: {len(df)}")
+                    print(f"DEBUG: First 2 rows after filtering:\n{df.head(2)}")
+                    
+                    if len(df) > 0:  # Only add if there are non-empty rows
+                        table_data = {
+                            "page": page_num,
+                            "table_index": table_info["table_index"],
+                            "data": df.to_dict('records')
+                        }
+                        
+                        # Add to page-wise organization
+                        if page_num not in page_wise_tables:
+                            page_wise_tables[page_num] = []
+                        page_wise_tables[page_num].append(table_data)
+                        
+                        # Add to overall list (for backward compatibility)
+                        all_processed_tables.append(table_data)
+                    else:
+                        print(f"DEBUG: Skipping table on page {page_num} - all rows were empty")
+            
+            print(f"DEBUG: Final result: {len(all_processed_tables)} tables with data")
+            
+            if len(all_processed_tables) == 0:
+                print("WARNING: No tables with data were found in the PDF")
+                print("SUGGESTION: The PDF might be:")
+                print("  - Image-based (scanned document)")
+                print("  - Have complex table structures")
+                print("  - Use non-standard formatting")
+                print("Consider using OCR or manual extraction")
             
             return {
                 "vendor_details": vendor_details,
@@ -874,6 +1460,8 @@ class PDFProcessor:
             }
             
         except Exception as e:
+            import traceback
+            print(f"ERROR in process_pdf: {traceback.format_exc()}")
             raise Exception(f"Error processing PDF: {str(e)}")
 
     def get_page_data(self, file_content, page_number):
