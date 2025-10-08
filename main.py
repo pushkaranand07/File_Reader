@@ -166,7 +166,7 @@ def map_columns_to_standard(columns: List[str]) -> tuple[Dict[str, str], List[st
     patterns = {
         r's\.?no\.?|sr\.?no\.?|sr|serial|id|#|no\.?': 'serial_number',
         r'name|item|product|description|description_&_specification|title': 'name',
-        r'qty|quantity|amount|count|area|Area|number|estimated_total': 'quantity',
+        r'qty|quantity|count|area|Area|number|estimated_total': 'quantity',
         r'price|rate|cost|unit\s*price|unit[_\s]?rate': 'rate',
         r'total|amount|sum|value': 'total',
         r'date|time|created|updated': 'date',
@@ -1984,8 +1984,8 @@ def standardize_record_format(record: dict) -> dict:
     
     # Field mapping for common variations
     field_mappings = {
-        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate','Unit Price'],  # All price/rate terms map to rate
-        'quantity': ['qty','Qty','area','Area','quantity', 'amount', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
+        'rate': ['rate', 'price', 'unit_price','UNIT PRICE','amount','unit price', 'unit_rate', 'cost', 'rate_inr', 'rate_inr_', 'selling_price', 'selling_rate','Unit Price'],  # All price/rate terms map to rate
+        'quantity': ['qty','Qty','area','Area','quantity', 'count', 'number', 'estimated_quantity', 'actual_quantity', 'estimated_area'],
         'description': ['name', 'item', 'product', 'description', 'title', 'item_description', 'product_description'],
         'specification': ['spec', 'specification', 'details', 'technical_details'],
         'brand': ['brand', 'make', 'manufacturer', 'company'],
