@@ -42,10 +42,11 @@ class PDFProcessor:
         self.HEADER_MAP = {
             # Serial number
             "sr": "Serial Number", "no": "Serial Number", "item no": "Serial Number", 
-            "sno": "Serial Number", "item number": "Serial Number", "item": "Serial Number", 
+            "sno": "Serial Number", "srno": "Serial Number", "item number": "Serial Number", "item": "Serial Number", 
             "serial": "Serial Number", "serial no": "Serial Number", "sl no": "Serial Number", 
             "sr no": "Serial Number", "sr.": "Serial Number", "sr.no": "Serial Number",
-            "sr no.": "Serial Number", "sr. no": "Serial Number",
+            "sr no.": "Serial Number", "sr. no": "Serial Number", "s.no": "Serial Number",
+            "s no": "Serial Number", "slno": "Serial Number",
             
             # Product Name -> description
             "product name": "description", "product": "description", "name": "description",
@@ -64,23 +65,29 @@ class PDFProcessor:
             "product code": "specification", "item code": "specification", "sku": "specification", 
             "model no": "specification", "product id": "specification", "part no": "specification",
             "article": "specification", "product number": "specification",
+            "dimension": "specification", "dimension (cm)": "specification", "dimension cm": "specification",
+            "dimensions": "specification", "size": "specification", "upholstery": "specification",
+            "finish": "specification", "upholstery/finish": "specification", "upholsteryfinish": "specification",
             
             # Quantity
             "qty": "quantity", "QTY": "quantity", "qty.": "quantity", "quantity": "quantity",
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
-            "total qty": "quantity", "area": "quantity", "Area": "quantity",
             "oty": "quantity", "nos": "quantity", "no.": "quantity", "qnty": "quantity",
             "qtys": "quantity", "quantities": "quantity",
             
             # Rate
-            "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
+            "rate": "rate", "price": "rate", "unit price": "rate", "unitprice": "rate", "cost": "rate", 
             "unit cost": "rate", "selling price": "rate", "price per unit": "rate",
             "Discounted Rate": "rate","MRP(Rs)": "rate","MRP": "rate","mrp": "rate",
+            "net price": "rate", "netprice": "rate", "unit net price": "rate", "unitnetprice": "rate",
+            "unit net price landed": "rate", "unitnetpricelanded": "rate", "net price landed": "rate",
             
             # Amount -> total
             "amount": "total", "total": "total", "value": "total", "net amount": "total",
             "subtotal": "total", "line total": "total", "item total": "total",
-            "amt": "total", "amont": "total",
+            "amt": "total", "amont": "total", "net total": "total", "nettotal": "total",
+            "net total price": "total", "nettotalprice": "total", "total price": "total",
+            "net price 8% to vm": "total", "netprice8tovm": "total",
             
             # Unit
             "unit": "unit", "uom": "unit", "measure": "unit", "unit of measure": "unit",
@@ -88,11 +95,18 @@ class PDFProcessor:
             # Floor
             "floor": "floor", "level": "floor", "storey": "floor",
             
-            # Zone
-            "zone": "zone", "area": "zone", "section": "zone", "room": "zone",
+            # Zone (AREA maps to zone)
+            "zone": "zone", "area": "zone", "section": "zone", "room": "zone", "location": "zone",
             
             # Brand
             "brand": "brand", "make": "brand", "manufacturer": "brand",
+            
+            # Additional fields that might appear but don't map to standard fields:
+            # - "images": Product images
+            # - "discount": Discount amount or percentage  
+            # - "inr": Currency conversion rate
+            # - "import fees": Import/customs fees
+            # These will be ignored during standard field extraction
         }
         
         self.FIXED_FIELDS = [
