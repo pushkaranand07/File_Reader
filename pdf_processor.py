@@ -22,13 +22,13 @@ class PDFProcessor:
         """Check if Tesseract OCR is installed and accessible"""
         try:
             pytesseract.get_tesseract_version()
-            print("✅ Tesseract OCR is installed and accessible")
+            print("[OK] Tesseract OCR is installed and accessible")
             return True
         except Exception as e:
-            print(f"❌ WARNING: Tesseract OCR is NOT installed or not in PATH!")
+            print(f"[WARNING] Tesseract OCR is NOT installed or not in PATH!")
             print(f"   Error: {e}")
             print(f"   OCR fallback for image-based PDFs will NOT work.")
-            print(f"\n   📥 INSTALL TESSERACT:")
+            print(f"\n   INSTALL TESSERACT:")
             print(f"   Windows: Download from https://github.com/UB-Mannheim/tesseract/wiki")
             print(f"   Then add to PATH: C:\\Program Files\\Tesseract-OCR")
             print(f"   Linux: sudo apt-get install tesseract-ocr")
@@ -66,10 +66,11 @@ class PDFProcessor:
             "article": "specification", "product number": "specification",
             
             # Quantity
-            "qty": "quantity", "qty.": "quantity", "quantity": "quantity", "units": "quantity",
+            "qty": "quantity", "QTY": "quantity", "qty.": "quantity", "quantity": "quantity",
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
             "total qty": "quantity", "area": "quantity", "Area": "quantity",
-            "QTY": "quantity", "oty": "quantity",
+            "oty": "quantity", "nos": "quantity", "no.": "quantity", "qnty": "quantity",
+            "qtys": "quantity", "quantities": "quantity",
             
             # Rate
             "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
@@ -130,9 +131,10 @@ class PDFProcessor:
             return True
             
         # Check for civil work specific headers
-        civil_headers = ['sr no', 'particulars', 'units', 'qty', 'rate', 'amount', 
-                        'description', 'item no', 'item description', 'part no',
-                        'quantity', 'unit', 'rate', 'amount', 'total']
+        civil_headers = ['sr no', 'particulars', 'units', 'qty', 'QTY', 'qnty', 'nos', 
+                        'rate', 'amount', 'description', 'item no', 'item description', 
+                        'part no', 'quantity', 'unit', 'total', 'specification', 'spec',
+                        'floor', 'zone', 'brand', 'make']
         if cell_clean in civil_headers:
             return True
             
@@ -852,7 +854,7 @@ class PDFProcessor:
         print(f"DEBUG: Attempting OCR-based table extraction for page {page_num}")
         
         if not self.tesseract_available:
-            print(f"❌ ERROR: Cannot use OCR - Tesseract is not installed!")
+            print(f"[ERROR] Cannot use OCR - Tesseract is not installed!")
             print(f"   Please install Tesseract OCR to extract data from image-based PDFs")
             return []
         
@@ -969,7 +971,7 @@ class PDFProcessor:
                         page_tables = self.process_single_page_tables(page, page_num)
                         
                         if page_tables:
-                            print(f"✅ DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
+                            print(f"[OK] DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
                             
                             # Validate extracted tables - check if headers make sense
                             valid_tables = []
@@ -983,39 +985,39 @@ class PDFProcessor:
                                 
                                 # If more than 50% headers are generic, table quality is poor
                                 if generic_ratio > 0.5:
-                                    print(f"   ⚠️  WARNING: Table {i} has {generic_ratio*100:.0f}% generic headers - quality is poor")
+                                    print(f"   [WARNING] Table {i} has {generic_ratio*100:.0f}% generic headers - quality is poor")
                                 else:
                                     valid_tables.append(tbl)
                             
                             if valid_tables:
                                 tables_raw.extend(valid_tables)
                             else:
-                                print(f"⚠️  DEBUG: pdfplumber tables have poor quality, trying OCR fallback...")
+                                print(f"[WARNING] DEBUG: pdfplumber tables have poor quality, trying OCR fallback...")
                                 ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
                                 if ocr_tables:
-                                    print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                                    print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
                                     tables_raw.extend(ocr_tables)
                         else:
-                            print(f"⚠️  DEBUG: pdfplumber found NO tables, trying OCR fallback...")
+                            print(f"[WARNING] DEBUG: pdfplumber found NO tables, trying OCR fallback...")
                             # Fallback to OCR even if there's text but no tables found
                             ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
                             if ocr_tables:
-                                print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                                print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
                                 tables_raw.extend(ocr_tables)
                             else:
-                                print(f"❌ DEBUG: OCR also found no tables on page {page_num}")
+                                print(f"[ERROR] DEBUG: OCR also found no tables on page {page_num}")
                     else:
-                        print(f"📷 DEBUG: Image-based page detected - using OCR")
+                        print(f"[INFO] DEBUG: Image-based page detected - using OCR")
                         # Image-based PDF - use OCR
                         ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
                         if ocr_tables:
-                            print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                            print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
                             tables_raw.extend(ocr_tables)
                         else:
-                            print(f"❌ DEBUG: OCR found no tables on page {page_num}")
+                            print(f"[ERROR] DEBUG: OCR found no tables on page {page_num}")
                     
                 except Exception as e:
-                    print(f"❌ ERROR: Failed to process page {page_num}")
+                    print(f"[ERROR] Failed to process page {page_num}")
                     print(f"Error details: {str(e)}")
                     import traceback
                     print(f"Full traceback:\n{traceback.format_exc()}")
@@ -1029,7 +1031,7 @@ class PDFProcessor:
             for i, tbl in enumerate(tables_raw):
                 print(f"  Table {i+1}: Page {tbl['page']}, {len(tbl['data_rows'])} rows, {tbl['col_count']} cols")
         else:
-            print(f"⚠️  WARNING: NO TABLES WERE EXTRACTED FROM ANY PAGE!")
+            print(f"[WARNING] NO TABLES WERE EXTRACTED FROM ANY PAGE!")
         print(f"{'='*80}\n")
         
         return tables_raw
@@ -1514,35 +1516,148 @@ class PDFProcessor:
                         fields_to_use = self.FIXED_FIELDS
                         print(f"DEBUG: Using FIXED_FIELDS: {fields_to_use}")
                     
-                    # Smart column inference - try to map unmapped numeric columns to quantity/rate/total
-                    print(f"DEBUG: Attempting smart column inference...")
+                    # First pass: Try to map by column name patterns (before numeric inference)
+                    print(f"DEBUG: First pass - mapping by column name patterns...")
+                    print(f"DEBUG: Checking {len(df.columns)} columns for pattern matches...")
+                    
                     for col in df.columns:
-                        if col not in fields_to_use and col not in ['Serial Number', 'description', 'specification', 'unit', 'brand', 'floor', 'zone']:
-                            # Check if this is a numeric column
-                            try:
-                                # Sample first few non-null values
-                                sample_values = df[col].dropna().head(5)
-                                if len(sample_values) > 0:
-                                    # Try to convert to numeric
-                                    numeric_test = pd.to_numeric(sample_values.astype(str).str.replace(',', ''), errors='coerce')
-                                    numeric_ratio = numeric_test.notna().sum() / len(sample_values)
-                                    
-                                    if numeric_ratio > 0.5:  # More than 50% are numeric
-                                        avg_value = numeric_test.mean()
-                                        print(f"DEBUG: Column '{col}' is numeric (avg: {avg_value})")
+                        col_lower = str(col).lower().strip()
+                        col_clean = re.sub(r'[^\w]', '', col_lower)  # Remove all non-alphanumeric
+                        
+                        print(f"DEBUG:   Analyzing column: '{col}' (clean: '{col_clean}')")
+                        
+                        # Quantity patterns
+                        if 'quantity' not in df.columns:
+                            qty_patterns = ['qty', 'qnty', 'nos', 'quantity', 'count']
+                            matched_pattern = None
+                            for pattern in qty_patterns:
+                                if pattern in col_clean:
+                                    matched_pattern = pattern
+                                    break
+                            
+                            if matched_pattern:
+                                print(f"DEBUG:   [OK] Matched '{col}' to 'quantity' (pattern: '{matched_pattern}')")
+                                try:
+                                    df['quantity'] = pd.to_numeric(df[col].astype(str).str.replace(',', '').str.replace('/', ''), errors='coerce').fillna(0)
+                                    print(f"DEBUG:   Successfully created 'quantity' column from '{col}'")
+                                    print(f"DEBUG:   Sample values: {df['quantity'].head(3).tolist()}")
+                                except Exception as e:
+                                    print(f"DEBUG:   Failed to convert '{col}' to quantity: {e}")
+                                    df['quantity'] = 0
+                        
+                        # Unit patterns  
+                        if 'unit' not in df.columns:
+                            unit_patterns = ['unit', 'units', 'uom', 'measure']
+                            if col_clean in unit_patterns or any(pattern == col_clean for pattern in unit_patterns):
+                                print(f"DEBUG: Mapping column '{col}' to 'unit' (pattern match)")
+                                df['unit'] = df[col].fillna("")
+                        
+                        # Floor patterns
+                        if 'floor' not in df.columns:
+                            floor_patterns = ['floor', 'level', 'storey']
+                            if col_clean in floor_patterns:
+                                print(f"DEBUG: Mapping column '{col}' to 'floor' (pattern match)")
+                                df['floor'] = df[col].fillna("")
+                        
+                        # Zone patterns  
+                        if 'zone' not in df.columns:
+                            zone_patterns = ['zone', 'area', 'section', 'room', 'location']
+                            if col_clean in zone_patterns:
+                                print(f"DEBUG: Mapping column '{col}' to 'zone' (pattern match)")
+                                df['zone'] = df[col].fillna("")
+                    
+                    # Smart column inference - ENHANCED to detect quantity/rate/total patterns
+                    print(f"DEBUG: Second pass - smart numeric column inference...")
+                    
+                    # Collect all numeric columns with their stats
+                    numeric_columns = []
+                    for col in df.columns:
+                        try:
+                            # Sample all non-null values for better analysis
+                            sample_values = df[col].dropna()
+                            if len(sample_values) > 0:
+                                # Try to convert to numeric
+                                numeric_test = pd.to_numeric(sample_values.astype(str).str.replace(',', ''), errors='coerce')
+                                numeric_ratio = numeric_test.notna().sum() / len(sample_values)
+                                
+                                if numeric_ratio > 0.3:  # At least 30% are numeric
+                                    numeric_values = numeric_test.dropna()
+                                    if len(numeric_values) > 0:
+                                        avg_value = numeric_values.mean()
+                                        max_value = numeric_values.max()
+                                        min_value = numeric_values.min()
                                         
-                                        # Infer type based on value range
-                                        if 'quantity' not in df.columns and avg_value < 100:
-                                            print(f"DEBUG: Mapping '{col}' to 'quantity' (small numbers)")
-                                            df['quantity'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
-                                        elif 'rate' not in df.columns and 100 <= avg_value < 50000:
-                                            print(f"DEBUG: Mapping '{col}' to 'rate' (medium numbers)")
-                                            df['rate'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
-                                        elif 'total' not in df.columns and avg_value >= 1000:
-                                            print(f"DEBUG: Mapping '{col}' to 'total' (large numbers)")
-                                            df['total'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
-                            except Exception as e:
-                                print(f"DEBUG: Could not infer column '{col}': {e}")
+                                        numeric_columns.append({
+                                            'name': col,
+                                            'avg': avg_value,
+                                            'max': max_value,
+                                            'min': min_value,
+                                            'numeric_ratio': numeric_ratio
+                                        })
+                                        print(f"DEBUG: Column '{col}' is numeric - avg: {avg_value:.2f}, min: {min_value}, max: {max_value}, ratio: {numeric_ratio:.2f}")
+                        except Exception as e:
+                            pass
+                    
+                    # Sort by average value (ascending)
+                    numeric_columns.sort(key=lambda x: x['avg'])
+                    
+                    print(f"DEBUG: Found {len(numeric_columns)} numeric columns")
+                    
+                    # Smart mapping based on column position and value ranges
+                    if numeric_columns:
+                        # Strategy: Typically in invoices - QTY (small), RATE (medium), TOTAL (large)
+                        # Find 3 columns that best fit this pattern
+                        
+                        for nc in numeric_columns:
+                            col = nc['name']
+                            avg = nc['avg']
+                            
+                            # Skip if already mapped
+                            if col in ['quantity', 'rate', 'total']:
+                                continue
+                            
+                            # Map based on value characteristics
+                            # Quantity: typically small numbers (1-1000), usually integers
+                            if 'quantity' not in df.columns:
+                                if avg < 500 and nc['max'] < 10000:  # Small to medium range
+                                    print(f"DEBUG: Mapping '{col}' to 'quantity' (avg={avg:.2f}, max={nc['max']})")
+                                    df['quantity'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                                    continue
+                            
+                            # Rate: medium numbers (100-100,000), can be decimal
+                            if 'rate' not in df.columns:
+                                if 50 <= avg < 100000:
+                                    print(f"DEBUG: Mapping '{col}' to 'rate' (avg={avg:.2f})")
+                                    df['rate'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                                    continue
+                            
+                            # Total: large numbers (usually > 1000)
+                            if 'total' not in df.columns:
+                                if avg >= 500:
+                                    print(f"DEBUG: Mapping '{col}' to 'total' (avg={avg:.2f})")
+                                    df['total'] = pd.to_numeric(df[col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                                    continue
+                        
+                        # If we still don't have quantity but have numeric columns, use the smallest
+                        if 'quantity' not in df.columns and numeric_columns:
+                            smallest_col = numeric_columns[0]['name']
+                            if smallest_col not in ['rate', 'total']:
+                                print(f"DEBUG: Mapping smallest numeric column '{smallest_col}' to 'quantity' as fallback")
+                                df['quantity'] = pd.to_numeric(df[smallest_col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                        
+                        # If we still don't have rate but have numeric columns, use middle one
+                        if 'rate' not in df.columns and len(numeric_columns) >= 2:
+                            middle_col = numeric_columns[len(numeric_columns)//2]['name']
+                            if middle_col not in ['quantity', 'total']:
+                                print(f"DEBUG: Mapping middle numeric column '{middle_col}' to 'rate' as fallback")
+                                df['rate'] = pd.to_numeric(df[middle_col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
+                        
+                        # If we still don't have total but have numeric columns, use the largest
+                        if 'total' not in df.columns and numeric_columns:
+                            largest_col = numeric_columns[-1]['name']
+                            if largest_col not in ['quantity', 'rate']:
+                                print(f"DEBUG: Mapping largest numeric column '{largest_col}' to 'total' as fallback")
+                                df['total'] = pd.to_numeric(df[largest_col].astype(str).str.replace(',', ''), errors='coerce').fillna(0)
                     
                     # Ensure all required fields are present
                     for field in fields_to_use:
