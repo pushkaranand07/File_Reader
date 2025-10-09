@@ -73,7 +73,8 @@ class PDFProcessor:
             "qty": "quantity", "QTY": "quantity", "qty.": "quantity", "quantity": "quantity",
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
             "oty": "quantity", "nos": "quantity", "no.": "quantity", "qnty": "quantity",
-            "qtys": "quantity", "quantities": "quantity",
+            "qtys": "quantity", "quantities": "quantity","Total Qty": "quantity","TotalQty": "quantity",
+            "Total qty": "quantity","totalqty": "quantity","total qty": "quantity",
             
             # Rate
             "rate": "rate", "price": "rate", "unit price": "rate", "unitprice": "rate", "cost": "rate", 
