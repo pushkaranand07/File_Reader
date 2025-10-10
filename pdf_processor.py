@@ -22,13 +22,13 @@ class PDFProcessor:
         """Check if Tesseract OCR is installed and accessible"""
         try:
             pytesseract.get_tesseract_version()
-            print("[OK] Tesseract OCR is installed and accessible")
+            print("✅ Tesseract OCR is installed and accessible")
             return True
         except Exception as e:
-            print(f"[WARNING] Tesseract OCR is NOT installed or not in PATH!")
+            print(f"❌ WARNING: Tesseract OCR is NOT installed or not in PATH!")
             print(f"   Error: {e}")
             print(f"   OCR fallback for image-based PDFs will NOT work.")
-            print(f"\n   INSTALL TESSERACT:")
+            print(f"\n   📥 INSTALL TESSERACT:")
             print(f"   Windows: Download from https://github.com/UB-Mannheim/tesseract/wiki")
             print(f"   Then add to PATH: C:\\Program Files\\Tesseract-OCR")
             print(f"   Linux: sudo apt-get install tesseract-ocr")
@@ -42,11 +42,10 @@ class PDFProcessor:
         self.HEADER_MAP = {
             # Serial number
             "sr": "Serial Number", "no": "Serial Number", "item no": "Serial Number", 
-            "sno": "Serial Number", "srno": "Serial Number", "item number": "Serial Number", "item": "Serial Number", 
+            "sno": "Serial Number", "item number": "Serial Number", "item": "Serial Number", 
             "serial": "Serial Number", "serial no": "Serial Number", "sl no": "Serial Number", 
             "sr no": "Serial Number", "sr.": "Serial Number", "sr.no": "Serial Number",
-            "sr no.": "Serial Number", "sr. no": "Serial Number", "s.no": "Serial Number",
-            "s no": "Serial Number", "slno": "Serial Number", "#": "Serial Number",
+            "sr no.": "Serial Number", "sr. no": "Serial Number",
             
             # Product Name -> description
             "product name": "description", "product": "description", "name": "description",
@@ -65,30 +64,23 @@ class PDFProcessor:
             "product code": "specification", "item code": "specification", "sku": "specification", 
             "model no": "specification", "product id": "specification", "part no": "specification",
             "article": "specification", "product number": "specification",
-            "dimension": "specification", "dimension (cm)": "specification", "dimension cm": "specification",
-            "dimensions": "specification", "size": "specification", "upholstery": "specification",
-            "finish": "specification", "upholstery/finish": "specification", "upholsteryfinish": "specification",
             
             # Quantity
             "qty": "quantity", "QTY": "quantity", "qty.": "quantity", "quantity": "quantity",
             "unit count": "quantity", "number": "quantity", "count": "quantity", 
+            "total qty": "quantity", "area": "quantity", "Area": "quantity",
             "oty": "quantity", "nos": "quantity", "no.": "quantity", "qnty": "quantity",
-            "qtys": "quantity", "quantities": "quantity","Total Qty": "quantity","TotalQty": "quantity",
-            "Total qty": "quantity","totalqty": "quantity","total qty": "quantity",
+            "qtys": "quantity", "quantities": "quantity",
             
             # Rate
-            "rate": "rate", "price": "rate", "unit price": "rate", "unitprice": "rate", "cost": "rate", 
+            "rate": "rate", "price": "rate", "unit price": "rate", "cost": "rate", 
             "unit cost": "rate", "selling price": "rate", "price per unit": "rate",
             "Discounted Rate": "rate","MRP(Rs)": "rate","MRP": "rate","mrp": "rate",
-            "net price": "rate", "netprice": "rate", "unit net price": "rate", "unitnetprice": "rate",
-            "unit net price landed": "rate", "unitnetpricelanded": "rate", "net price landed": "rate",
             
             # Amount -> total
             "amount": "total", "total": "total", "value": "total", "net amount": "total",
             "subtotal": "total", "line total": "total", "item total": "total",
-            "amt": "total", "amont": "total", "net total": "total", "nettotal": "total",
-            "net total price": "total", "nettotalprice": "total", "total price": "total",
-            "net price 8% to vm": "total", "netprice8tovm": "total",
+            "amt": "total", "amont": "total",
             
             # Unit
             "unit": "unit", "uom": "unit", "measure": "unit", "unit of measure": "unit",
@@ -96,18 +88,11 @@ class PDFProcessor:
             # Floor
             "floor": "floor", "level": "floor", "storey": "floor",
             
-            # Zone (AREA maps to zone)
-            "zone": "zone", "area": "zone", "section": "zone", "room": "zone", "location": "zone",
+            # Zone
+            "zone": "zone", "area": "zone", "section": "zone", "room": "zone",
             
             # Brand
             "brand": "brand", "make": "brand", "manufacturer": "brand",
-            
-            # Additional fields that might appear but don't map to standard fields:
-            # - "images": Product images
-            # - "discount": Discount amount or percentage  
-            # - "inr": Currency conversion rate
-            # - "import fees": Import/customs fees
-            # These will be ignored during standard field extraction
         }
         
         self.FIXED_FIELDS = [
@@ -167,6 +152,26 @@ class PDFProcessor:
             return True
             
         return False
+    
+    def is_header_row(self, row):
+        """Check if a row is a header row based on specific header list"""
+        valid_headers = ['sr no', 'particulars', 'units', 'qty', 'QTY', 'qnty', 'nos', 
+                        'rate', 'amount', 'description', 'item no', 'item description', 
+                        'part no', 'quantity', 'unit', 'total', 'specification', 'spec',
+                        'floor', 'zone', 'brand', 'make']
+        
+        if not row:
+            return False
+        
+        # Count how many cells match known headers
+        header_match_count = 0
+        for cell in row:
+            cell_clean = self.clean_header_cell(cell)
+            if cell_clean in valid_headers:
+                header_match_count += 1
+        
+        # If at least 2 cells match known headers, consider it a header row
+        return header_match_count >= 2
 
     def map_common_headers(self, header):
         """Enhanced header mapping with better matching"""
@@ -869,7 +874,7 @@ class PDFProcessor:
         print(f"DEBUG: Attempting OCR-based table extraction for page {page_num}")
         
         if not self.tesseract_available:
-            print(f"[ERROR] Cannot use OCR - Tesseract is not installed!")
+            print(f"❌ ERROR: Cannot use OCR - Tesseract is not installed!")
             print(f"   Please install Tesseract OCR to extract data from image-based PDFs")
             return []
         
@@ -943,7 +948,7 @@ class PDFProcessor:
             return []
 
     def extract_tables_with_pdfplumber_enhanced(self, file_path_or_content):
-        """Enhanced table extraction with page-wise processing and OCR fallback"""
+        """Enhanced table extraction with cross-page data reading until new header is found"""
         tables_raw = []
         
         if isinstance(file_path_or_content, (str, os.PathLike)):
@@ -963,6 +968,9 @@ class PDFProcessor:
         
         with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
             print(f"DEBUG: PDF has {len(pdf.pages)} pages")
+            
+            # Track active table across pages
+            active_table = None
             
             for page_num, page in enumerate(pdf.pages, start=1):
                 print(f"\n{'─'*80}")
@@ -986,56 +994,127 @@ class PDFProcessor:
                         page_tables = self.process_single_page_tables(page, page_num)
                         
                         if page_tables:
-                            print(f"[OK] DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
+                            print(f"✅ DEBUG: pdfplumber found {len(page_tables)} table(s) on page {page_num}")
                             
-                            # Validate extracted tables - check if headers make sense
-                            valid_tables = []
+                            # Process each table/row to check for headers
                             for i, tbl in enumerate(page_tables):
                                 print(f"   Table {i}: {len(tbl['data_rows'])} rows × {tbl['col_count']} columns")
                                 print(f"   Headers: {tbl['header'][:8]}")  # Show first 8
                                 
-                                # Check if headers are mostly generic (col1, col2, etc.)
-                                generic_count = sum(1 for h in tbl['header'] if re.match(r'^col\d+$', str(h)))
-                                generic_ratio = generic_count / len(tbl['header']) if tbl['header'] else 0
+                                # Check if the table header is a valid header row
+                                is_valid_header = self.is_header_row(tbl['header'])
                                 
-                                # If more than 50% headers are generic, table quality is poor
-                                if generic_ratio > 0.5:
-                                    print(f"   [WARNING] Table {i} has {generic_ratio*100:.0f}% generic headers - quality is poor")
+                                if is_valid_header:
+                                    print(f"   ✅ VALID HEADER detected on page {page_num}")
+                                    print(f"      Header: {tbl['header']}")
+                                    
+                                    # Save previous active table if exists
+                                    if active_table is not None:
+                                        print(f"   💾 Saving previous table: {len(active_table['data_rows'])} rows from pages {active_table['pages']}")
+                                        tables_raw.append(active_table)
+                                    
+                                    # Start new active table
+                                    active_table = {
+                                        "page": page_num,
+                                        "table_index": tbl["table_index"],
+                                        "header": tbl["header"],
+                                        "data_rows": [],
+                                        "col_count": tbl["col_count"],
+                                        "pages": [page_num]
+                                    }
+                                    
+                                    # Add data rows from this table, checking each row
+                                    for row in tbl['data_rows']:
+                                        # Check if this row is itself a header (new section starts)
+                                        if self.is_header_row(row):
+                                            print(f"   ⚠️  NEW HEADER found within data rows!")
+                                            print(f"      Stopping previous table, starting new one")
+                                            # Save current active table
+                                            if active_table['data_rows']:  # Only save if has data
+                                                tables_raw.append(active_table)
+                                            # Start new table with this header
+                                            active_table = {
+                                                "page": page_num,
+                                                "table_index": tbl["table_index"],
+                                                "header": row,
+                                                "data_rows": [],
+                                                "col_count": len(row),
+                                                "pages": [page_num]
+                                            }
+                                        else:
+                                            # Regular data row - add to active table
+                                            active_table['data_rows'].append(row)
+                                    
+                                    print(f"   🆕 Started new table with {len(active_table['data_rows'])} data rows")
+                                
                                 else:
-                                    valid_tables.append(tbl)
-                            
-                            if valid_tables:
-                                tables_raw.extend(valid_tables)
+                                    # Not a valid header - could be continuation of active table
+                                    if active_table is not None:
+                                        print(f"   ➡️  No new header found, continuing with active table")
+                                        
+                                        # Check header first - might be a duplicate header row
+                                        if not self.is_header_row(tbl['header']):
+                                            # Header row is data, add it
+                                            active_table['data_rows'].append(tbl['header'])
+                                        
+                                        # Add all data rows, checking each for new headers
+                                        for row in tbl['data_rows']:
+                                            if self.is_header_row(row):
+                                                print(f"   ⚠️  NEW HEADER detected in row: {row[:5]}...")
+                                                # Save current table
+                                                if active_table['data_rows']:
+                                                    print(f"   💾 Saving table: {len(active_table['data_rows'])} rows from pages {active_table['pages']}")
+                                                    tables_raw.append(active_table)
+                                                # Start new table
+                                                active_table = {
+                                                    "page": page_num,
+                                                    "table_index": tbl["table_index"],
+                                                    "header": row,
+                                                    "data_rows": [],
+                                                    "col_count": len(row),
+                                                    "pages": [page_num]
+                                                }
+                                            else:
+                                                active_table['data_rows'].append(row)
+                                        
+                                        if page_num not in active_table['pages']:
+                                            active_table['pages'].append(page_num)
+                                        print(f"   ➕ Continued table, now has {len(active_table['data_rows'])} total rows")
+                                    else:
+                                        # No active table and not a valid header - skip or use with generic headers
+                                        print(f"   ⏭️  Skipping table (no valid header and no active table)")
+                        else:
+                            print(f"⚠️  DEBUG: pdfplumber found NO tables on page {page_num}")
+                            # If we have active table, continue (data might be on next page)
+                            if active_table:
+                                print(f"   ℹ️  Active table continues, checking next page...")
                             else:
-                                print(f"[WARNING] DEBUG: pdfplumber tables have poor quality, trying OCR fallback...")
+                                # Try OCR fallback
+                                print(f"⚠️  DEBUG: No active table, trying OCR fallback...")
                                 ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
                                 if ocr_tables:
-                                    print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                                    print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
                                     tables_raw.extend(ocr_tables)
-                        else:
-                            print(f"[WARNING] DEBUG: pdfplumber found NO tables, trying OCR fallback...")
-                            # Fallback to OCR even if there's text but no tables found
-                            ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
-                            if ocr_tables:
-                                print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
-                                tables_raw.extend(ocr_tables)
-                            else:
-                                print(f"[ERROR] DEBUG: OCR also found no tables on page {page_num}")
                     else:
-                        print(f"[INFO] DEBUG: Image-based page detected - using OCR")
+                        print(f"📷 DEBUG: Image-based page detected - using OCR")
                         # Image-based PDF - use OCR
                         ocr_tables = self.extract_tables_from_image_page(pdf_doc, page_num)
                         if ocr_tables:
-                            print(f"[OK] DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
+                            print(f"✅ DEBUG: OCR found {len(ocr_tables)} table(s) on page {page_num}")
                             tables_raw.extend(ocr_tables)
                         else:
-                            print(f"[ERROR] DEBUG: OCR found no tables on page {page_num}")
+                            print(f"❌ DEBUG: OCR found no tables on page {page_num}")
                     
                 except Exception as e:
-                    print(f"[ERROR] Failed to process page {page_num}")
+                    print(f"❌ ERROR: Failed to process page {page_num}")
                     print(f"Error details: {str(e)}")
                     import traceback
                     print(f"Full traceback:\n{traceback.format_exc()}")
+            
+            # Save final active table if exists
+            if active_table is not None and active_table['data_rows']:
+                print(f"\n💾 Saving final active table: {len(active_table['data_rows'])} rows from pages {active_table['pages']}")
+                tables_raw.append(active_table)
         
         pdf_doc.close()
         
@@ -1044,9 +1123,11 @@ class PDFProcessor:
         print(f"Total tables extracted: {len(tables_raw)}")
         if tables_raw:
             for i, tbl in enumerate(tables_raw):
-                print(f"  Table {i+1}: Page {tbl['page']}, {len(tbl['data_rows'])} rows, {tbl['col_count']} cols")
+                pages_info = tbl.get('pages', [tbl['page']])
+                print(f"  Table {i+1}: Pages {pages_info}, {len(tbl['data_rows'])} rows, {tbl['col_count']} cols")
+                print(f"    Header: {tbl['header'][:5]}...")
         else:
-            print(f"[WARNING] NO TABLES WERE EXTRACTED FROM ANY PAGE!")
+            print(f"⚠️  WARNING: NO TABLES WERE EXTRACTED FROM ANY PAGE!")
         print(f"{'='*80}\n")
         
         return tables_raw
@@ -1551,7 +1632,7 @@ class PDFProcessor:
                                     break
                             
                             if matched_pattern:
-                                print(f"DEBUG:   [OK] Matched '{col}' to 'quantity' (pattern: '{matched_pattern}')")
+                                print(f"DEBUG:   ✅ Matched '{col}' to 'quantity' (pattern: '{matched_pattern}')")
                                 try:
                                     df['quantity'] = pd.to_numeric(df[col].astype(str).str.replace(',', '').str.replace('/', ''), errors='coerce').fillna(0)
                                     print(f"DEBUG:   Successfully created 'quantity' column from '{col}'")
