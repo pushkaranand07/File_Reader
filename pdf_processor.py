@@ -46,7 +46,7 @@ class PDFProcessor:
             "serial": "Serial Number", "serial no": "Serial Number", "sl no": "Serial Number", 
             "sr no": "Serial Number", "sr.": "Serial Number", "sr.no": "Serial Number",
             "sr no.": "Serial Number", "sr. no": "Serial Number", "s.no": "Serial Number",
-            "s no": "Serial Number", "slno": "Serial Number",
+            "s no": "Serial Number", "slno": "Serial Number", "#": "Serial Number",
             
             # Product Name -> description
             "product name": "description", "product": "description", "name": "description",
