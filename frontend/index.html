@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KKD Studio | Vendor File Intelligence</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Navigation -->
+        <nav class="sidebar">
+            <div class="logo-container">
+                <div class="logo-icon">KKD</div>
+                <span class="logo-text">Studio</span>
+            </div>
+            <ul class="nav-links">
+                <li class="active" data-view="upload">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>Process File</span>
+                </li>
+                <li data-view="history">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"></path><path d="M18.7 8l-5.1 5.2-2.8-2.7L7 14.3"></path></svg>
+                    <span>Extract History</span>
+                </li>
+            </ul>
+            <div class="sidebar-footer">
+                <div class="status-indicator">
+                    <span class="pulse"></span>
+                    AI Engine Active
+                </div>
+            </div>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="content-area">
+            <header class="top-bar">
+                <div class="page-title">
+                    <h1 id="view-title">Vendor File Processing</h1>
+                    <p id="view-subtitle">Upload documents to extract structured data using AI</p>
+                </div>
+                <div class="user-profile">
+                    <div class="avatar">AD</div>
+                    <span>Admin Mode</span>
+                </div>
+            </header>
+
+            <!-- Upload View -->
+            <section id="upload-view" class="view active">
+                <div class="upload-grid">
+                    <div class="card upload-card">
+                        <div class="card-header">
+                            <h3>Upload Document</h3>
+                            <span class="badge">Excel • PDF • CSV</span>
+                        </div>
+                        <div class="card-body">
+                            <form id="upload-form">
+                                <div class="form-group">
+                                    <label for="vendor-name">Vendor Name</label>
+                                    <input type="text" id="vendor-name" placeholder="Enter vendor or company name" required>
+                                </div>
+                                
+                                <div class="drop-zone" id="drop-zone">
+                                    <div class="drop-zone-content">
+                                        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="drop-icon"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                                        <p>Drag and drop your file here</p>
+                                        <span>or <button type="button" id="browse-btn">Browse Files</button></span>
+                                    </div>
+                                    <input type="file" id="file-input" hidden accept=".xlsx, .xls, .pdf, .csv">
+                                </div>
+
+                                <div class="file-info" id="file-info" style="display: none;">
+                                    <div class="file-icon-sm">📄</div>
+                                    <div class="file-details">
+                                        <span id="filename">document.xlsx</span>
+                                        <span id="filesize">240 KB</span>
+                                    </div>
+                                    <button type="button" class="remove-file" id="remove-file-btn">&times;</button>
+                                </div>
+
+                                <button type="submit" class="primary-btn" id="submit-btn">
+                                    <span>Process with AI Engine</span>
+                                    <div class="loader" style="display: none;"></div>
+                                </button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <div class="card info-card">
+                        <div class="card-header">
+                            <h3>How it works</h3>
+                        </div>
+                        <div class="card-body">
+                            <ul class="steps">
+                                <li>
+                                    <div class="step-num">1</div>
+                                    <div class="step-text">
+                                        <strong>Upload</strong>
+                                        <p>Securely upload vendor spreadsheets or PDFs.</p>
+                                    </div>
+                                </li>
+                                <li>
+                                    <div class="step-num">2</div>
+                                    <div class="step-text">
+                                        <strong>AI Mapping</strong>
+                                        <p>Our engine automatically maps messy headers to standard fields.</p>
+                                    </div>
+                                </li>
+                                <li>
+                                    <div class="step-num">3</div>
+                                    <div class="step-text">
+                                        <strong>Extract</strong>
+                                        <p>Data is cleaned, validated, and stored for easy export.</p>
+                                    </div>
+                                </li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Results Section -->
+                <div class="results-container" id="results-container" style="display: none;">
+                    <div class="card results-card">
+                        <div class="card-header">
+                            <div class="results-meta">
+                                <h3>Extraction Results</h3>
+                                <div class="meta-pills" id="meta-pills">
+                                    <span id="result-vendor-badge" class="pill">Vendor: ---</span>
+                                    <span id="result-gst-badge" class="pill" style="display: none;">GST: ---</span>
+                                    <span id="result-count-badge" class="pill">Items: 0</span>
+                                </div>
+                            </div>
+                            <div class="actions">
+                                <button class="secondary-btn" id="view-mappings-btn">View AI Mappings</button>
+                                <button class="secondary-btn" id="download-csv">Export CSV</button>
+                            </div>
+                        </div>
+                        <div class="table-wrapper">
+                            <table id="results-table">
+                                <thead>
+                                    <tr>
+                                        <th>Floor/Zone</th>
+                                        <th>Description & Spec</th>
+                                        <th>Brand</th>
+                                        <th>Qty</th>
+                                        <th>Rate</th>
+                                        <th>Total</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <!-- Results injected here -->
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- History View -->
+            <section id="history-view" class="view">
+                <div class="card history-card">
+                    <div class="card-header">
+                        <h3>Recent Extractions</h3>
+                        <div class="search-box">
+                            <input type="text" placeholder="Search by vendor...">
+                        </div>
+                    </div>
+                    <div class="table-wrapper">
+                        <table id="history-table">
+                            <thead>
+                                <tr>
+                                    <th>Vendor</th>
+                                    <th>File Name</th>
+                                    <th>Status</th>
+                                    <th>Records</th>
+                                    <th>Date</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <!-- History injected here -->
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <!-- Mapping Modal -->
+    <div id="mapping-modal" class="modal-overlay" style="display: none;">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3>AI Column Mappings</h3>
+                <button class="close-modal">&times;</button>
+            </div>
+            <div class="modal-body">
+                <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 1.5rem;">
+                    These are the mappings predicted by our AI engine. If any are incorrect, you can update them here to train the model.
+                </p>
+                <div id="mappings-list">
+                    <!-- Mappings injected here -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notification Container -->
+    <div id="notification-container"></div>
+
+    <script src="app.js"></script>
+</body>
+</html>

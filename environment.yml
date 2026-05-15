@@ -1,0 +1,27 @@
+name: kkd_studio
+channels:
+  - pytorch
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.10
+  - django
+  - djangorestframework
+  - django-cors-headers
+  - pytorch
+  - cpuonly
+  - transformers
+  - sentence-transformers
+  - pandas
+  - openpyxl
+  - pillow
+  - pdfplumber
+  - pytesseract
+  - opencv
+  - pymupdf
+  - scikit-learn
+  - pip
+  - pip:
+    - djangorestframework-simplejwt
+    - django-filter
+    - gdown
