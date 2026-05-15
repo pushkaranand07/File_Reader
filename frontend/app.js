@@ -1,6 +1,7 @@
 const API_BASE = (function() {
     try {
-        if (typeof window !== 'undefined' && window.location && window.location.hostname === 'localhost') {
+        if (typeof window !== 'undefined' && window.location &&
+            (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
             return 'http://127.0.0.1:8000/api';
         }
     } catch (e) {}
@@ -11,7 +12,10 @@ const API_BASE = (function() {
 const state = {
     currentView: 'upload',
     selectedFile: null,
-    isProcessing: false
+    isProcessing: false,
+    lastResults: [],
+    lastVendor: '',
+    lastMappings: [],
 };
 
 // DOM Elements
@@ -36,10 +40,12 @@ const elements = {
     resultGstBadge: document.getElementById('result-gst-badge'),
     resultCountBadge: document.getElementById('result-count-badge'),
     viewMappingsBtn: document.getElementById('view-mappings-btn'),
+    downloadCsvBtn: document.getElementById('download-csv'),
     mappingModal: document.getElementById('mapping-modal'),
     mappingsList: document.getElementById('mappings-list'),
     closeModalBtn: document.querySelector('.close-modal'),
     historyTableBody: document.querySelector('#history-table tbody'),
+    historySearch: document.getElementById('history-search'),
     notifications: document.getElementById('notification-container')
 };
 
@@ -47,7 +53,16 @@ const elements = {
 document.addEventListener('DOMContentLoaded', () => {
     setupNavigation();
     setupFileUpload();
-    // Check backend availability before attempting history/load actions
+
+    if (elements.historySearch) {
+        elements.historySearch.addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase();
+            document.querySelectorAll('#history-table tbody tr').forEach(row => {
+                row.style.display = row.textContent.toLowerCase().includes(query) ? '' : 'none';
+            });
+        });
+    }
+
     checkBackend().then((ok) => {
         if (ok) loadHistory();
     });
@@ -63,12 +78,11 @@ function fetchWithTimeout(url, options = {}, timeout = 10000) {
 
 async function checkBackend() {
     try {
-        const res = await fetchWithTimeout(`${API_BASE}/`, { method: 'GET' }, 5000);
+        const res = await fetchWithTimeout(`${API_BASE}/status/`, { method: 'GET' }, 5000);
         if (!res.ok) throw new Error('Non-OK response');
         return true;
     } catch (err) {
         showNotification('Backend Unreachable', 'Unable to contact the backend API. Check server is running on port 8000.', 'error');
-        // disable submit to prevent confusing errors
         try { elements.submitBtn.disabled = true; } catch (e) {}
         console.error('Backend check failed', err);
         return false;
@@ -151,7 +165,7 @@ function setupFileUpload() {
         if (!state.selectedFile || state.isProcessing) return;
 
         startProcessing();
-        
+
         try {
             const formData = new FormData();
             formData.append('file', state.selectedFile);
@@ -176,6 +190,42 @@ function setupFileUpload() {
         } finally {
             stopProcessing();
         }
+    });
+
+    elements.viewMappingsBtn.addEventListener('click', () => {
+        renderMappings();
+        elements.mappingModal.style.display = 'flex';
+    });
+
+    elements.closeModalBtn.addEventListener('click', () => {
+        elements.mappingModal.style.display = 'none';
+    });
+
+    window.addEventListener('click', (e) => {
+        if (e.target === elements.mappingModal) elements.mappingModal.style.display = 'none';
+    });
+
+    elements.downloadCsvBtn.addEventListener('click', () => {
+        if (!state.lastResults || state.lastResults.length === 0) {
+            showNotification('No Data', 'No results to export', 'error');
+            return;
+        }
+
+        const headers = ['floor', 'zone', 'description', 'specification', 'brand', 'quantity', 'unit', 'rate', 'total'];
+        const rows = state.lastResults.map(item =>
+            headers.map(h => `"${(item[h] !== undefined ? item[h] : '').toString().replace(/"/g, '""')}"`).join(',')
+        );
+        const csv = [headers.join(','), ...rows].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${state.lastVendor || 'export'}_${Date.now()}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showNotification('Exported', `${state.lastResults.length} records exported.`, 'success');
     });
 }
 
@@ -216,6 +266,10 @@ function stopProcessing() {
 
 // Result Display
 function displayResults(result) {
+    state.lastResults = result.data || [];
+    state.lastVendor = result.vendor || 'export';
+    state.lastMappings = result.ai_mappings || [];
+
     elements.resultsContainer.style.display = 'block';
     elements.resultVendorBadge.innerText = `Vendor: ${result.vendor}`;
     
@@ -227,9 +281,6 @@ function displayResults(result) {
     }
 
     elements.resultCountBadge.innerText = `Items: ${result.total_records}`;
-    
-    // Store mappings for modal
-    state.lastMappings = result.ai_mappings || [];
     
     elements.resultsTableBody.innerHTML = '';
     
@@ -259,60 +310,61 @@ function displayResults(result) {
 // History Loading
 async function loadHistory() {
     try {
-        const response = await fetchWithTimeout(`${API_BASE}/records/`, {}, 10000);
+        const response = await fetchWithTimeout(`${API_BASE}/uploads/`, {}, 10000);
+        if (!response.ok) throw new Error(`Server error: ${response.status}`);
         const records = await response.json();
-        
+
         elements.historyTableBody.innerHTML = '';
-        
-        // Group by upload file for a better view
-        // For simplicity, we'll just show the latest records
-        if (records.length === 0) {
-            elements.historyTableBody.innerHTML = '<tr><td colspan="6" style="text-align: center; padding: 3rem;">No history found.</td></tr>';
+
+        if (!Array.isArray(records) || records.length === 0) {
+            elements.historyTableBody.innerHTML =
+                '<tr><td colspan="6" style="text-align:center;padding:3rem;color:var(--text-muted);">No history found. Upload a file to get started.</td></tr>';
             return;
         }
 
-        // Just show unique uploads in the history view (simplified)
-        const uniqueUploads = [];
-        const seenUploadIds = new Set();
-        
-        records.forEach(r => {
-            if (!seenUploadIds.has(r.uploaded_file)) {
-                seenUploadIds.add(r.uploaded_file);
-                uniqueUploads.push(r);
-            }
-        });
-
-        uniqueUploads.forEach(record => {
+        records.forEach(record => {
             const tr = document.createElement('tr');
-            const date = new Date(record.created_at).toLocaleDateString();
-            
+            const date = new Date(record.uploaded_at).toLocaleDateString();
+            const statusClass = record.status === 'completed' ? 'completed' :
+                                record.status === 'failed' ? 'failed' : 'pending';
             tr.innerHTML = `
-                <td><strong>${record.vendor_name || 'Vendor'}</strong></td>
-                <td><span style="font-size: 0.8rem; color: var(--text-muted);">Sheet: ${record.sheet_name || 'Main'}</span></td>
-                <td><span class="status-badge completed">Completed</span></td>
-                <td>${record.quantity > 0 ? 'Data Active' : 'No Data'}</td>
+                <td><strong>${record.vendor_name || 'Unknown'}</strong></td>
+                <td><span style="font-size: 0.8rem; color: var(--text-muted);">${record.original_filename || 'Unknown file'}</span></td>
+                <td><span class="status-badge ${statusClass}">${record.status}</span></td>
+                <td>${record.total_records_extracted || 0} records</td>
                 <td>${date}</td>
-                <td><button class="secondary-btn" onclick="viewRecord('${record.uploaded_file}')">View</button></td>
+                <td><button class="secondary-btn" onclick="viewRecord('${record.id}')">View</button></td>
             `;
             elements.historyTableBody.appendChild(tr);
         });
     } catch (error) {
         console.error('Failed to load history', error);
+        elements.historyTableBody.innerHTML =
+            '<tr><td colspan="6" style="text-align:center;padding:3rem;color:var(--text-muted);">Failed to load history. Is the backend running?</td></tr>';
     }
 }
 
-    elements.viewMappingsBtn.addEventListener('click', () => {
-        renderMappings();
-        elements.mappingModal.style.display = 'flex';
-    });
-
-    elements.closeModalBtn.addEventListener('click', () => {
-        elements.mappingModal.style.display = 'none';
-    });
-
-    window.addEventListener('click', (e) => {
-        if (e.target === elements.mappingModal) elements.mappingModal.style.display = 'none';
-    });
+async function viewRecord(fileId) {
+    try {
+        const response = await fetchWithTimeout(`${API_BASE}/uploads/${fileId}/records/`, {}, 15000);
+        const data = await response.json();
+        if (response.ok) {
+            switchView('upload');
+            displayResults({
+                vendor: data.vendor,
+                total_records: data.total_records,
+                metadata: {},
+                ai_mappings: [],
+                data: data.data,
+            });
+            showNotification('Loaded', `Showing ${data.total_records} records for ${data.vendor}`, 'success');
+        } else {
+            showNotification('Error', data.error || 'Failed to load records', 'error');
+        }
+    } catch (err) {
+        showNotification('Error', 'Network error fetching records', 'error');
+        console.error(err);
+    }
 }
 
 const STANDARD_FIELDS = [
@@ -322,7 +374,13 @@ const STANDARD_FIELDS = [
 
 function renderMappings() {
     elements.mappingsList.innerHTML = '';
-    
+
+    if (!state.lastMappings || state.lastMappings.length === 0) {
+        elements.mappingsList.innerHTML =
+            '<p style="color:var(--text-muted);text-align:center;padding:2rem;">No AI mappings available for this upload.</p>';
+        return;
+    }
+
     state.lastMappings.forEach(m => {
         const div = document.createElement('div');
         div.className = 'mapping-item';

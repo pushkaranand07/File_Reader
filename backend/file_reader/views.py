@@ -84,20 +84,22 @@ class UploadFileView(APIView):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         vendor_name = serializer.validated_data['vendor_name']
-        file = request.FILES['file']
+        file_obj = request.FILES['file']
         sheet_name = serializer.validated_data.get('sheet_name')
         columns = serializer.validated_data.get('columns')
 
         # Get or create vendor
         vendor, _ = Vendor.objects.get_or_create(name=vendor_name)
 
-        # Save uploaded file record
-        content = file.read()
-        file_type = detect_file_type_from_content(content, file.name)
+        # Save uploaded file record and preserve the original file
+        content = file_obj.read()
+        file_type = detect_file_type_from_content(content, file_obj.name)
+        file_obj.seek(0)
 
         uploaded_file = UploadedFile.objects.create(
             vendor=vendor,
-            original_filename=file.name,
+            original_filename=file_obj.name,
+            file=file_obj,
             file_type=file_type,
             file_size=len(content),
             status='processing',
@@ -123,24 +125,33 @@ class UploadFileView(APIView):
                 raise ValueError(f"Unsupported file type: {file.name}")
 
             # AI Intelligence: Extract Metadata
-            extractor = AIExtractor()
-            # Combine all table text for metadata extraction if needed, 
-            # but usually first page text is enough.
-            raw_text = ""
-            if file_type == 'pdf' and hasattr(processor, 'extract_text_with_pymupdf'):
-                raw_text = processor.extract_text_with_pymupdf(content)
-            
-            metadata = extractor.extract_metadata(raw_text)
-            if metadata.get('gst_number'):
-                vendor.gst_number = metadata['gst_number']
-                vendor.save()
+            metadata = {}
+            try:
+                extractor = AIExtractor()
+                raw_text = ""
+                if file_type == 'pdf':
+                    if hasattr(processor, 'extract_text_with_pymupdf'):
+                        raw_text = processor.extract_text_with_pymupdf(content)
+                    else:
+                        print("Warning: pymupdf not available, PDF metadata extraction skipped.")
+                metadata = extractor.extract_metadata(raw_text)
+                if metadata.get('gst_number'):
+                    vendor.gst_number = metadata['gst_number']
+                    vendor.save()
+            except Exception as meta_err:
+                print(f"[WARNING] Metadata extraction failed: {meta_err}")
+                metadata = {}
 
             # AI Intelligence: Column Mapping
-            mapper = AIColumnMapper()
-            mapping_data = result.get('column_mapping') or result.get('column_mappings')
             ai_mappings = []
-            if mapping_data:
-                ai_mappings = mapper.predict_and_save(mapping_data, uploaded_file)
+            mapping_data = result.get('column_mapping') or result.get('column_mappings')
+            try:
+                mapper = AIColumnMapper()
+                if mapping_data:
+                    ai_mappings = mapper.predict_and_save(mapping_data, uploaded_file)
+            except Exception as ai_err:
+                print(f"[WARNING] AI column mapper failed: {ai_err}")
+                ai_mappings = []
 
             # Save product records to database
             records_saved = self._save_records(result.get('data', []), uploaded_file, vendor)
